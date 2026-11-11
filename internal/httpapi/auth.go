@@ -1,0 +1,181 @@
+package httpapi
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net"
+	"net/http"
+	"regexp"
+	"strings"
+	"time"
+
+	"github.com/alexedwards/argon2id"
+	"github.com/tagged/vectr/internal/store"
+)
+
+const (
+	sessionCookie = "vectr_session"
+	sessionTTL    = 30 * 24 * time.Hour
+	minPassword   = 8
+)
+
+var usernameRe = regexp.MustCompile(`^[A-Za-z0-9_-]{3,32}$`)
+
+func ValidUsername(u string) bool { return usernameRe.MatchString(u) }
+
+// ValidPassword: at least 8 characters.
+func ValidPassword(p string) bool { return len([]rune(p)) >= minPassword }
+
+func HashPassword(pw string) (string, error) { return argon2id.CreateHash(pw, argon2id.DefaultParams) }
+
+func CheckPassword(pw, hash string) bool {
+	ok, err := argon2id.ComparePasswordAndHash(pw, hash)
+	return err == nil && ok
+}
+
+type ctxKey struct{}
+
+func userFrom(r *http.Request) store.User {
+	u, _ := r.Context().Value(ctxKey{}).(store.User)
+	return u
+}
+
+func writeError(w http.ResponseWriter, status int, msg string) {
+	writeJSON(w, status, map[string]string{"error": msg})
+}
+
+// requireUser admits a signed-in user (session cookie). Cookie requests other than GET/HEAD
+// must carry X-Requested-With: vectr (ruling R2).
+func (s *server) requireUser(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		c, err := r.Cookie(sessionCookie)
+		if err != nil {
+			writeError(w, http.StatusUnauthorized, "Sign in first.")
+			return
+		}
+		u, err := s.Store.UserBySession(r.Context(), c.Value, s.Now())
+		if errors.Is(err, store.ErrNotFound) {
+			writeError(w, http.StatusUnauthorized, "Sign in first.")
+			return
+		}
+		if err != nil {
+			s.Logger.Printf("session lookup: %v", err)
+			writeError(w, http.StatusInternalServerError, "Something went wrong.")
+			return
+		}
+		if r.Method != http.MethodGet && r.Method != http.MethodHead && r.Header.Get("X-Requested-With") != "vectr" {
+			writeError(w, http.StatusForbidden, "Missing X-Requested-With header.")
+			return
+		}
+		next(w, r.WithContext(context.WithValue(r.Context(), ctxKey{}, u)))
+	}
+}
+
+func (s *server) requireAdmin(next http.HandlerFunc) http.HandlerFunc {
+	return s.requireUser(func(w http.ResponseWriter, r *http.Request) {
+		if userFrom(r).Role != "admin" {
+			writeError(w, http.StatusForbidden, "Admins only.")
+			return
+		}
+		next(w, r)
+	})
+}
+
+// clientIP is the first X-Forwarded-For entry, else the remote address.
+func clientIP(r *http.Request) string {
+	if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
+		return strings.TrimSpace(strings.Split(xff, ",")[0])
+	}
+	host, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err != nil {
+		return r.RemoteAddr
+	}
+	return host
+}
+
+// dummyHash lets an unknown username cost the same as a wrong password.
+var dummyHash, _ = HashPassword("not-a-real-password")
+
+func (s *server) login(w http.ResponseWriter, r *http.Request) {
+	var in struct{ Username, Password string }
+	if json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<16)).Decode(&in) != nil {
+		writeError(w, http.StatusBadRequest, "Bad request.")
+		return
+	}
+	key := in.Username + "|" + clientIP(r)
+	if d := s.throttle.Locked(key); d > 0 {
+		writeError(w, http.StatusTooManyRequests,
+			fmt.Sprintf("Too many attempts. Try again in %d minutes.", int((d+time.Minute-1)/time.Minute)))
+		return
+	}
+	u, err := s.Store.UserByName(r.Context(), in.Username)
+	if err != nil && !errors.Is(err, store.ErrNotFound) {
+		s.Logger.Printf("login: %v", err)
+		writeError(w, http.StatusInternalServerError, "Something went wrong.")
+		return
+	}
+	hash := u.PasswordHash
+	if err != nil {
+		hash = dummyHash
+	}
+	if !CheckPassword(in.Password, hash) || err != nil {
+		s.throttle.Fail(key)
+		writeError(w, http.StatusUnauthorized, "Wrong username or password.")
+		return
+	}
+	s.throttle.Clear(key)
+	token, err := s.Store.CreateSession(r.Context(), u.ID, s.Now(), sessionTTL)
+	if err != nil {
+		s.Logger.Printf("create session: %v", err)
+		writeError(w, http.StatusInternalServerError, "Something went wrong.")
+		return
+	}
+	http.SetCookie(w, &http.Cookie{Name: sessionCookie, Value: token, Path: "/", MaxAge: int(sessionTTL.Seconds()),
+		HttpOnly: true, Secure: true, SameSite: http.SameSiteLaxMode})
+	writeJSON(w, http.StatusOK, map[string]any{"id": u.ID, "username": u.Username, "role": u.Role})
+}
+
+func (s *server) logout(w http.ResponseWriter, r *http.Request) {
+	c, _ := r.Cookie(sessionCookie) // requireUser guarantees it
+	if err := s.Store.DeleteSession(r.Context(), c.Value); err != nil {
+		s.Logger.Printf("logout: %v", err)
+	}
+	http.SetCookie(w, &http.Cookie{Name: sessionCookie, Path: "/", MaxAge: -1, HttpOnly: true, Secure: true, SameSite: http.SameSiteLaxMode})
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// me: linkBaseUrl, maxUploadBytes and chunkBytes are filled in by Task 3.
+func (s *server) me(w http.ResponseWriter, r *http.Request) {
+	u := userFrom(r)
+	writeJSON(w, http.StatusOK, map[string]any{"id": u.ID, "username": u.Username, "role": u.Role,
+		"linkBaseUrl": "", "maxUploadBytes": 0, "chunkBytes": 0})
+}
+
+func (s *server) changePassword(w http.ResponseWriter, r *http.Request) {
+	var in struct{ Current, New string }
+	if json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<16)).Decode(&in) != nil {
+		writeError(w, http.StatusBadRequest, "Bad request.")
+		return
+	}
+	u := userFrom(r)
+	if !CheckPassword(in.Current, u.PasswordHash) {
+		writeError(w, http.StatusBadRequest, "Current password is wrong.")
+		return
+	}
+	if !ValidPassword(in.New) {
+		writeError(w, http.StatusBadRequest, "New password must be at least 8 characters.")
+		return
+	}
+	hash, err := HashPassword(in.New)
+	if err == nil {
+		err = s.Store.SetPasswordHash(r.Context(), u.ID, hash)
+	}
+	if err != nil {
+		s.Logger.Printf("change password: %v", err)
+		writeError(w, http.StatusInternalServerError, "Something went wrong.")
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}

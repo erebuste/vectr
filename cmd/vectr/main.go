@@ -3,6 +3,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -54,14 +55,39 @@ func serve() error {
 	if err := db.Migrate(ctx, pool); err != nil {
 		return err
 	}
+	users := store.New(pool)
+	if err := ensureAdmin(ctx, users); err != nil {
+		return err
+	}
 	ln, err := net.Listen("tcp", cfg.Listen)
 	if err != nil {
 		return err
 	}
 	srv := &http.Server{
-		Handler:           httpapi.New(httpapi.Deps{Store: store.New(pool), Storage: st, Config: cfg}),
+		Handler:           httpapi.New(httpapi.Deps{Store: users, Storage: st, Config: cfg}),
 		ReadHeaderTimeout: 30 * time.Second,
 	}
 	fmt.Fprintln(os.Stderr, "vectr: listening on", ln.Addr())
 	return srv.Serve(ln)
+}
+
+// ensureAdmin creates the first admin from the environment when the database has no users.
+func ensureAdmin(ctx context.Context, s *store.Store) error {
+	n, err := s.CountUsers(ctx)
+	if err != nil || n > 0 {
+		return err
+	}
+	name, pw := os.Getenv("VECTR_ADMIN_USER"), os.Getenv("VECTR_ADMIN_PASSWORD")
+	if name == "" || pw == "" {
+		return errors.New("no users exist: set VECTR_ADMIN_USER and VECTR_ADMIN_PASSWORD")
+	}
+	if !httpapi.ValidUsername(name) || !httpapi.ValidPassword(pw) {
+		return errors.New("VECTR_ADMIN_USER must be 3-32 letters, digits, _ or -, and VECTR_ADMIN_PASSWORD at least 8 characters")
+	}
+	hash, err := httpapi.HashPassword(pw)
+	if err != nil {
+		return err
+	}
+	_, err = s.CreateUser(ctx, name, hash, "admin")
+	return err
 }

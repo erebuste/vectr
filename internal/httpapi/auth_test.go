@@ -1,0 +1,196 @@
+package httpapi_test
+
+import (
+	"encoding/json"
+	"io"
+	"net/http"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/tagged/vectr/internal/testutil"
+)
+
+func postJSON(t *testing.T, c *http.Client, url, body string) *http.Response {
+	t.Helper()
+	req, _ := http.NewRequest(http.MethodPost, url, strings.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	res, err := c.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { res.Body.Close() })
+	return res
+}
+
+func decode(t *testing.T, res *http.Response) map[string]any {
+	t.Helper()
+	var m map[string]any
+	b, _ := io.ReadAll(res.Body)
+	if len(b) > 0 {
+		if err := json.Unmarshal(b, &m); err != nil {
+			t.Fatalf("body %q: %v", b, err)
+		}
+	}
+	return m
+}
+
+func get(t *testing.T, c *http.Client, url string) *http.Response {
+	t.Helper()
+	res, err := c.Get(url)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { res.Body.Close() })
+	return res
+}
+
+func TestLoginSetsSessionAndMeWorks(t *testing.T) {
+	env := testutil.New(t)
+	res := postJSON(t, http.DefaultClient, env.URL+"/api/login", `{"username":"admin","password":"admin-password"}`)
+	if res.StatusCode != 200 {
+		t.Fatalf("login status %d", res.StatusCode)
+	}
+	if m := decode(t, res); m["username"] != "admin" || m["role"] != "admin" {
+		t.Fatalf("login body %v", m)
+	}
+	me := get(t, env.Login(t, "admin", "admin-password"), env.URL+"/api/me")
+	if me.StatusCode != 200 {
+		t.Fatalf("me status %d", me.StatusCode)
+	}
+	if m := decode(t, me); m["username"] != "admin" || m["role"] != "admin" {
+		t.Fatalf("me body %v", m)
+	}
+}
+
+func TestLoginWrongPassword(t *testing.T) {
+	env := testutil.New(t)
+	for _, body := range []string{
+		`{"username":"admin","password":"nope-nope"}`,
+		`{"username":"ghost","password":"nope-nope"}`,
+	} {
+		res := postJSON(t, http.DefaultClient, env.URL+"/api/login", body)
+		if res.StatusCode != 401 {
+			t.Fatalf("%s: status %d", body, res.StatusCode)
+		}
+		if m := decode(t, res); m["error"] != "Wrong username or password." {
+			t.Fatalf("%s: body %v", body, m)
+		}
+	}
+}
+
+func TestMeWithoutSession(t *testing.T) {
+	env := testutil.New(t)
+	if res := env.Get(t, "/api/me", nil); res.StatusCode != 401 {
+		t.Fatalf("status %d", res.StatusCode)
+	}
+}
+
+func TestLogoutEndsSession(t *testing.T) {
+	env := testutil.New(t)
+	c := env.Login(t, "admin", "admin-password")
+	if res := postJSON(t, c, env.URL+"/api/logout", ""); res.StatusCode != 204 {
+		t.Fatalf("logout status %d", res.StatusCode)
+	}
+	if res := get(t, c, env.URL+"/api/me"); res.StatusCode != 401 {
+		t.Fatalf("me after logout: %d", res.StatusCode)
+	}
+}
+
+func TestPostWithoutHeaderIsRefused(t *testing.T) {
+	env := testutil.New(t)
+	res := postJSON(t, http.DefaultClient, env.URL+"/api/login", `{"username":"admin","password":"admin-password"}`)
+	var cookie *http.Cookie
+	for _, c := range res.Cookies() {
+		if c.Name == "vectr_session" {
+			cookie = c
+		}
+	}
+	if cookie == nil {
+		t.Fatal("no session cookie")
+	}
+	req, _ := http.NewRequest(http.MethodPost, env.URL+"/api/logout", nil)
+	req.AddCookie(cookie)
+	out, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer out.Body.Close()
+	if out.StatusCode != 403 {
+		t.Fatalf("status %d", out.StatusCode)
+	}
+	// the same request with the header goes through
+	req.Header.Set("X-Requested-With", "vectr")
+	ok, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ok.Body.Close()
+	if ok.StatusCode != 204 {
+		t.Fatalf("with header: status %d", ok.StatusCode)
+	}
+}
+
+func TestThrottleAfterFiveFailures(t *testing.T) {
+	env := testutil.New(t)
+	for i := 0; i < 5; i++ {
+		if res := postJSON(t, http.DefaultClient, env.URL+"/api/login", `{"username":"admin","password":"wrong-wrong"}`); res.StatusCode != 401 {
+			t.Fatalf("attempt %d: status %d", i, res.StatusCode)
+		}
+	}
+	good := `{"username":"admin","password":"admin-password"}`
+	res := postJSON(t, http.DefaultClient, env.URL+"/api/login", good)
+	if res.StatusCode != 429 {
+		t.Fatalf("status %d", res.StatusCode)
+	}
+	if m := decode(t, res); m["error"] != "Too many attempts. Try again in 1 minutes." {
+		t.Fatalf("body %v", m)
+	}
+	env.Clock.Advance(61 * time.Second)
+	if res := postJSON(t, http.DefaultClient, env.URL+"/api/login", good); res.StatusCode != 200 {
+		t.Fatalf("after wait: status %d", res.StatusCode)
+	}
+}
+
+func TestChangePassword(t *testing.T) {
+	env := testutil.New(t)
+	c := env.Login(t, "admin", "admin-password")
+	if res := postJSON(t, c, env.URL+"/api/me/password", `{"current":"wrong-wrong","new":"brand-new-pass"}`); res.StatusCode != 400 {
+		t.Fatalf("wrong current: %d", res.StatusCode)
+	}
+	if res := postJSON(t, c, env.URL+"/api/me/password", `{"current":"admin-password","new":"short"}`); res.StatusCode != 400 {
+		t.Fatalf("short new: %d", res.StatusCode)
+	}
+	if res := postJSON(t, c, env.URL+"/api/me/password", `{"current":"admin-password","new":"brand-new-pass"}`); res.StatusCode != 204 {
+		t.Fatalf("change: %d", res.StatusCode)
+	}
+	if res := postJSON(t, http.DefaultClient, env.URL+"/api/login", `{"username":"admin","password":"admin-password"}`); res.StatusCode != 401 {
+		t.Fatalf("old password: %d", res.StatusCode)
+	}
+	if res := postJSON(t, http.DefaultClient, env.URL+"/api/login", `{"username":"admin","password":"brand-new-pass"}`); res.StatusCode != 200 {
+		t.Fatalf("new password: %d", res.StatusCode)
+	}
+}
+
+func TestSessionCookieFlags(t *testing.T) {
+	env := testutil.New(t)
+	res := postJSON(t, http.DefaultClient, env.URL+"/api/login", `{"username":"admin","password":"admin-password"}`)
+	for _, c := range res.Cookies() {
+		if c.Name == "vectr_session" {
+			if !c.HttpOnly || !c.Secure || c.SameSite != http.SameSiteLaxMode || c.MaxAge != 30*24*3600 {
+				t.Fatalf("cookie %+v", c)
+			}
+			return
+		}
+	}
+	t.Fatal("no session cookie")
+}
+
+func TestSessionExpires(t *testing.T) {
+	env := testutil.New(t)
+	c := env.Login(t, "admin", "admin-password")
+	env.Clock.Advance(31 * 24 * time.Hour)
+	if res := get(t, c, env.URL+"/api/me"); res.StatusCode != 401 {
+		t.Fatalf("status %d", res.StatusCode)
+	}
+}

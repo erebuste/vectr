@@ -2,9 +2,11 @@
 package testutil
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -75,6 +77,13 @@ func New(t *testing.T, opts ...func(*httpapi.Deps)) *Env {
 	for _, o := range opts {
 		o(&deps)
 	}
+	hash, err := httpapi.HashPassword("admin-password")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := deps.Store.CreateUser(ctx, "admin", hash, "admin"); err != nil {
+		t.Fatal(err)
+	}
 	srv := httptest.NewServer(httpapi.New(deps))
 	t.Cleanup(srv.Close) // registered last, so it runs before the pool and database go away
 	return &Env{URL: srv.URL, Store: deps.Store, Storage: deps.Storage, Clock: clock}
@@ -122,6 +131,38 @@ func NewDatabase(t *testing.T) string {
 	q.Del("database")
 	u.RawQuery = q.Encode()
 	return u.String()
+}
+
+// Login signs in and returns a client that sends the session cookie and X-Requested-With: vectr.
+// The cookie is Secure, which a cookie jar would not return over the test server's plain http,
+// so the client attaches it itself.
+func (e *Env) Login(t *testing.T, username, password string) *http.Client {
+	t.Helper()
+	body, _ := json.Marshal(map[string]string{"username": username, "password": password})
+	res, err := http.Post(e.URL+"/api/login", "application/json", bytes.NewReader(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer res.Body.Close()
+	if res.StatusCode != http.StatusOK {
+		t.Fatalf("login %s: status %d", username, res.StatusCode)
+	}
+	for _, c := range res.Cookies() {
+		if c.Name == "vectr_session" {
+			return &http.Client{Transport: sessionTransport{c}}
+		}
+	}
+	t.Fatal("login set no session cookie")
+	return nil
+}
+
+type sessionTransport struct{ cookie *http.Cookie }
+
+func (s sessionTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	r = r.Clone(r.Context())
+	r.AddCookie(s.cookie)
+	r.Header.Set("X-Requested-With", "vectr")
+	return http.DefaultTransport.RoundTrip(r)
 }
 
 // Get sends GET URL+path with headers; the body is closed at test cleanup.

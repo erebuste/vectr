@@ -21,7 +21,10 @@ type Deps struct {
 	Logger  *log.Logger // nil: log.Default()
 }
 
-type server struct{ Deps }
+type server struct {
+	Deps
+	throttle *Throttle
+}
 
 func New(d Deps) http.Handler {
 	if d.Now == nil {
@@ -30,9 +33,13 @@ func New(d Deps) http.Handler {
 	if d.Logger == nil {
 		d.Logger = log.Default()
 	}
-	s := &server{d}
+	s := &server{Deps: d, throttle: NewThrottle(d.Now)}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", s.healthz)
+	mux.HandleFunc("POST /api/login", s.login)
+	mux.HandleFunc("POST /api/logout", s.requireUser(s.logout))
+	mux.HandleFunc("GET /api/me", s.requireUser(s.me))
+	mux.HandleFunc("POST /api/me/password", s.requireUser(s.changePassword))
 	return mux
 }
 
