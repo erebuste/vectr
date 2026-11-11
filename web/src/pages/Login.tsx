@@ -37,9 +37,14 @@ export function Login() {
           <CardTitle>Sign in</CardTitle>
           <CardDescription>Username and password for this Vectr.</CardDescription>
         </CardHeader>
-        <form onSubmit={onSubmit}>
+        <form onSubmit={onSubmit} className="contents">
           <CardContent>
             <FieldGroup>
+              {error !== "" ? (
+                <Alert variant="destructive">
+                  <AlertDescription>{error}</AlertDescription>
+                </Alert>
+              ) : null}
               <Field>
                 <FieldLabel htmlFor="username">Username</FieldLabel>
                 <Input id="username" name="username" autoComplete="username" required />
@@ -56,13 +61,6 @@ export function Login() {
             </Button>
           </CardFooter>
         </form>
-        {error !== "" ? (
-          <CardFooter>
-            <Alert variant="destructive">
-              <AlertDescription>{error}</AlertDescription>
-            </Alert>
-          </CardFooter>
-        ) : null}
       </Card>
     </div>
   )

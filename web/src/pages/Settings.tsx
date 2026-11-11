@@ -90,7 +90,7 @@ export function Settings() {
           <CardTitle>Password</CardTitle>
           <CardDescription>Change the password for this account.</CardDescription>
         </CardHeader>
-        <form onSubmit={onPassword}>
+        <form onSubmit={onPassword} className="contents">
           <CardContent>
             <FieldGroup>
               <Field data-invalid={passwordError !== "" || undefined}>

@@ -40,9 +40,14 @@ export function Register() {
           <CardTitle>Create an account</CardTitle>
           <CardDescription>Use the invite code you were given.</CardDescription>
         </CardHeader>
-        <form onSubmit={onSubmit}>
+        <form onSubmit={onSubmit} className="contents">
           <CardContent>
             <FieldGroup>
+              {error !== "" ? (
+                <Alert variant="destructive">
+                  <AlertDescription>{error}</AlertDescription>
+                </Alert>
+              ) : null}
               <Field>
                 <FieldLabel htmlFor="code">Invite code</FieldLabel>
                 <Input id="code" name="code" defaultValue={invite} autoComplete="off" required />
@@ -63,13 +68,6 @@ export function Register() {
             </Button>
           </CardFooter>
         </form>
-        {error !== "" ? (
-          <CardFooter>
-            <Alert variant="destructive">
-              <AlertDescription>{error}</AlertDescription>
-            </Alert>
-          </CardFooter>
-        ) : null}
       </Card>
     </div>
   )

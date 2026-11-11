@@ -346,7 +346,7 @@ export function Admin({ session }: { session: Session }) {
           <CardTitle>Invites</CardTitle>
           <CardDescription>Create a link. Leave the hours empty for an invite that does not expire.</CardDescription>
         </CardHeader>
-        <form onSubmit={createInvite}>
+        <form onSubmit={createInvite} className="contents">
           <CardContent className="flex flex-col gap-4">
             <Field data-invalid={inviteError !== "" || undefined}>
               <FieldLabel htmlFor="invite-hours">Expiry in hours</FieldLabel>
@@ -403,7 +403,7 @@ export function Admin({ session }: { session: Session }) {
           <CardTitle>Settings</CardTitle>
           <CardDescription>The link domain is used on the next upload link.</CardDescription>
         </CardHeader>
-        <form onSubmit={saveSettings}>
+        <form onSubmit={saveSettings} className="contents">
           <CardContent>
             <FieldGroup>
               <Field data-invalid={domainError !== "" || undefined}>
