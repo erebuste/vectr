@@ -70,6 +70,23 @@ func (s *Store) FileByName(ctx context.Context, name string) (File, error) {
 	return scanFile(s.Pool.QueryRow(ctx, "SELECT "+fileCols+" FROM files WHERE name = $1", name))
 }
 
+func (s *Store) FileByID(ctx context.Context, id int64) (File, error) {
+	return scanFile(s.Pool.QueryRow(ctx, "SELECT "+fileCols+" FROM files WHERE id = $1", id))
+}
+
+func (s *Store) SetThumb(ctx context.Context, id int64, state string, durationMS *int) error {
+	_, err := s.Pool.Exec(ctx, "UPDATE files SET thumb_state = $2, duration_ms = $3 WHERE id = $1", id, state, durationMS)
+	return err
+}
+
+func (s *Store) PendingThumbs(ctx context.Context) ([]int64, error) {
+	rows, err := s.Pool.Query(ctx, "SELECT id FROM files WHERE thumb_state = 'pending' ORDER BY id")
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, pgx.RowTo[int64])
+}
+
 func (s *Store) DeleteFile(ctx context.Context, id int64) error {
 	_, err := s.Pool.Exec(ctx, "DELETE FROM files WHERE id = $1", id)
 	return err

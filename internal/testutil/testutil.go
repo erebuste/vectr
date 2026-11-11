@@ -23,6 +23,7 @@ import (
 	"github.com/tagged/vectr/internal/httpapi"
 	"github.com/tagged/vectr/internal/storage"
 	"github.com/tagged/vectr/internal/store"
+	"github.com/tagged/vectr/internal/thumb"
 )
 
 type Env struct {
@@ -31,6 +32,7 @@ type Env struct {
 	Store   *store.Store
 	Storage *storage.Storage
 	Clock   *Clock
+	Thumbs  *thumb.Queue
 	// AdminToken is the upload token of the admin user (admin / admin-password).
 	AdminToken string
 }
@@ -82,6 +84,8 @@ func New(t *testing.T, opts ...func(*httpapi.Deps)) *Env {
 		Config:  config.Config{DatabaseURL: dbURL, DataDir: st.Dir, Listen: ":0", ChunkBytes: 16777216},
 		Now:     clock.Now,
 	}
+	queue := thumb.NewQueue(deps.Store, deps.Storage, 2)
+	deps.Thumbs = queue
 	for _, o := range opts {
 		o(&deps)
 	}
@@ -97,10 +101,14 @@ func New(t *testing.T, opts ...func(*httpapi.Deps)) *Env {
 	if err != nil {
 		t.Fatal(err)
 	}
+	workerCtx, cancel := context.WithCancel(ctx)
+	workerDone := make(chan struct{})
+	go func() { defer close(workerDone); queue.Run(workerCtx) }()
+	t.Cleanup(func() { cancel(); <-workerDone })
 	srv := httptest.NewTLSServer(httpapi.New(deps))
 	t.Cleanup(srv.Close) // registered last, so it runs before the pool and database go away
 	return &Env{URL: srv.URL, Client: srv.Client(), Store: deps.Store, Storage: deps.Storage, Clock: clock,
-		AdminToken: token}
+		AdminToken: token, Thumbs: queue}
 }
 
 // NewUser creates a user with password "<username>-password" and returns their upload token.

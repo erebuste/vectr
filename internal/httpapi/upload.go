@@ -254,6 +254,9 @@ func (s *server) finalize(ctx context.Context, user store.User, tmpPath, origina
 		}
 		return fail(err)
 	}
+	if s.Thumbs != nil && (f.Kind == "image" || f.Kind == "gif" || f.Kind == "video") {
+		s.Thumbs.Enqueue(f.ID)
+	}
 	return f, nil
 }
 

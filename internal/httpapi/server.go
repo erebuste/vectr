@@ -23,6 +23,7 @@ type Deps struct {
 	NewName   func() string                       // nil: 8 random characters from [A-Za-z0-9]
 	Rename    func(oldPath, newPath string) error // nil: os.Rename
 	RemoveAll func(path string) error             // nil: os.RemoveAll
+	Thumbs    interface{ Enqueue(int64) }         // nil: thumbnail generation disabled
 }
 
 type server struct {
@@ -61,6 +62,8 @@ func New(d Deps) http.Handler {
 	mux.HandleFunc("PUT /api/uploads/{id}/{index}", s.requireUploader(s.putPiece))
 	mux.HandleFunc("GET /api/uploads/{id}", s.requireUploader(s.uploadStatus))
 	mux.HandleFunc("POST /api/uploads/{id}/complete", s.requireUploader(s.completeUpload))
+	mux.HandleFunc("GET /api/files/{name}/thumb", s.requireUser(s.serveThumb))
+	mux.HandleFunc("GET /api/files/{name}/preview", s.requireUser(s.servePreview))
 	mux.HandleFunc("GET /i/{name}", s.serveFile) // GET also matches HEAD
 	mux.HandleFunc("POST /i/{name}", s.unlockFile)
 	mux.HandleFunc("GET /raw/{name}", s.serveRaw)

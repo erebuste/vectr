@@ -71,7 +71,8 @@ func wantRefusal(t *testing.T, status int, reply map[string]any, wantStatus int,
 }
 
 func TestUploadReturnsLink(t *testing.T) {
-	env := testutil.New(t)
+	// This test checks the initial row; thumbnail completion is covered separately.
+	env := testutil.New(t, func(d *httpapi.Deps) { d.Thumbs = nil })
 	status, reply := env.Upload(t, env.AdminToken, "shot.png", pngBytes, nil)
 	if status != 200 {
 		t.Fatalf("status %d %v", status, reply)

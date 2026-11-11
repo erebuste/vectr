@@ -17,6 +17,7 @@ import (
 	"github.com/tagged/vectr/internal/janitor"
 	"github.com/tagged/vectr/internal/storage"
 	"github.com/tagged/vectr/internal/store"
+	"github.com/tagged/vectr/internal/thumb"
 )
 
 func main() {
@@ -47,7 +48,8 @@ func serve() error {
 	if err != nil {
 		return err
 	}
-	ctx := context.Background()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
 	pool, err := db.Open(ctx, cfg.DatabaseURL)
 	if err != nil {
 		return err
@@ -63,12 +65,23 @@ func serve() error {
 	if err := ensureAdmin(ctx, users); err != nil {
 		return err
 	}
+	pending, err := users.PendingThumbs(ctx)
+	if err != nil {
+		return fmt.Errorf("read pending thumbnails: %w", err)
+	}
+	queue := thumb.NewQueue(users, st, 2)
+	workerDone := make(chan struct{})
+	go func() { defer close(workerDone); queue.Run(ctx) }()
+	defer func() { cancel(); <-workerDone }()
+	for _, id := range pending {
+		queue.Enqueue(id)
+	}
 	ln, err := net.Listen("tcp", cfg.Listen)
 	if err != nil {
 		return err
 	}
 	srv := &http.Server{
-		Handler:           httpapi.New(httpapi.Deps{Store: users, Storage: st, Config: cfg}),
+		Handler:           httpapi.New(httpapi.Deps{Store: users, Storage: st, Config: cfg, Thumbs: queue}),
 		ReadHeaderTimeout: 30 * time.Second,
 	}
 	go janitor.Run(ctx, users, st, time.Minute)
