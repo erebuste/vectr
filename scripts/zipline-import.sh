@@ -27,7 +27,7 @@ fi
 zipline_user="${ZIPLINE_DB_USER:-zipline}"
 zipline_db="${ZIPLINE_DB_NAME:-zipline}"
 # User-supplied values go after `--` or in --option=value form, so none can be read as an option.
-uploads="$(cd -- "$2" && pwd)" # absolute, for the bind mount; fails if the folder is missing
+uploads="$(cd -- "$2" && { pwd -W 2>/dev/null || pwd; })" # absolute native path for the bind mount (pwd -W on Git Bash); fails if the folder is missing
 cd "$(dirname "$0")/.."
 
 # Inside the db container its own POSTGRES_USER is the superuser.

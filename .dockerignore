@@ -1,0 +1,12 @@
+.git
+.superpowers
+.remember
+.env
+/data
+/pgdata
+/vectr
+*.exe
+node_modules
+web/node_modules
+web/dist
+docs
