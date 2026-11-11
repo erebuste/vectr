@@ -3,6 +3,7 @@ import { BrowserRouter, Navigate, Route, Routes, useOutletContext } from "react-
 import { Layout } from "@/components/Layout"
 import { Card, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
 import { api, type Session } from "@/lib/api"
+import { Files } from "@/pages/Files"
 import { Login } from "@/pages/Login"
 import { Register } from "@/pages/Register"
 
@@ -57,7 +58,7 @@ export default function App() {
         <Route path="/register" element={<Register />} />
         <Route element={<RequireAuth />}>
           <Route index element={<Navigate to="/files" replace />} />
-          <Route path="/files" element={<Placeholder title="Files" />} />
+          <Route path="/files" element={<Files />} />
           <Route path="/upload" element={<Placeholder title="Upload" />} />
           <Route path="/stats" element={<Placeholder title="Stats" />} />
           <Route path="/settings" element={<Placeholder title="Settings" />} />
