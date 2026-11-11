@@ -33,7 +33,7 @@ type Env struct {
 	Storage *storage.Storage
 	Clock   *Clock
 	Thumbs  *thumb.Queue
-	// AdminToken is the upload token of the admin user (admin / admin-password).
+	// AdminToken is the token of the admin user's (admin / admin-password) "Default" uploader.
 	AdminToken string
 }
 
@@ -97,7 +97,7 @@ func New(t *testing.T, opts ...func(*httpapi.Deps)) *Env {
 	if err != nil {
 		t.Fatal(err)
 	}
-	token, err := deps.Store.SetUploadToken(ctx, admin.ID)
+	_, token, err := deps.Store.CreateUploader(ctx, admin.ID, "Default", store.UploaderSettings{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -111,7 +111,8 @@ func New(t *testing.T, opts ...func(*httpapi.Deps)) *Env {
 		AdminToken: token, Thumbs: queue}
 }
 
-// NewUser creates a user with password "<username>-password" and returns their upload token.
+// NewUser creates a user with password "<username>-password" and returns the token of their
+// "Default" uploader.
 func (e *Env) NewUser(t *testing.T, username string) string {
 	t.Helper()
 	ctx := context.Background()
@@ -123,7 +124,7 @@ func (e *Env) NewUser(t *testing.T, username string) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	token, err := e.Store.SetUploadToken(ctx, u.ID)
+	_, token, err := e.Store.CreateUploader(ctx, u.ID, "Default", store.UploaderSettings{})
 	if err != nil {
 		t.Fatal(err)
 	}

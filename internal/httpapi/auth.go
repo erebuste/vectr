@@ -88,7 +88,7 @@ func (s *server) requireUploader(next http.HandlerFunc) http.HandlerFunc {
 			session(w, r)
 			return
 		}
-		u, err := s.Store.UserByUploadToken(r.Context(), r.Header.Get("Authorization"))
+		up, u, err := s.Store.UploaderByToken(r.Context(), r.Header.Get("Authorization"), s.Now())
 		if errors.Is(err, store.ErrNotFound) {
 			writeError(w, http.StatusUnauthorized, "Upload token is missing or wrong.")
 			return
@@ -98,8 +98,17 @@ func (s *server) requireUploader(next http.HandlerFunc) http.HandlerFunc {
 			writeError(w, http.StatusInternalServerError, "Something went wrong.")
 			return
 		}
-		next(w, r.WithContext(context.WithValue(r.Context(), ctxKey{}, u)))
+		ctx := context.WithValue(context.WithValue(r.Context(), ctxKey{}, u), uploaderKey{}, up)
+		next(w, r.WithContext(ctx))
 	}
+}
+
+type uploaderKey struct{}
+
+// uploaderFrom is the uploader whose token admitted the request; false for session requests.
+func uploaderFrom(r *http.Request) (store.Uploader, bool) {
+	up, ok := r.Context().Value(uploaderKey{}).(store.Uploader)
+	return up, ok
 }
 
 func (s *server) requireAdmin(next http.HandlerFunc) http.HandlerFunc {
@@ -300,7 +309,8 @@ func (s *server) me(w http.ResponseWriter, r *http.Request) {
 		"maxUploadBytes": settings.MaxUploadBytes, "chunkBytes": s.Config.ChunkBytes})
 }
 
-// regenerateToken replaces the user's upload token; the old one stops working at once.
+// regenerateToken replaces the token of the user's "Default" uploader (creating it if absent);
+// the old one stops working at once. The panel uses it until Task 15 (ruling P2).
 func (s *server) regenerateToken(w http.ResponseWriter, r *http.Request) {
 	token, err := s.Store.SetUploadToken(r.Context(), userFrom(r).ID)
 	if err != nil {

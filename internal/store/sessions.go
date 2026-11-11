@@ -15,15 +15,23 @@ func hashToken(token string) []byte {
 	return sum[:]
 }
 
-// CreateSession returns a new random token; only its SHA-256 is stored. now is passed in so
-// callers control the clock.
-func (s *Store) CreateSession(ctx context.Context, userID int64, now time.Time, ttl time.Duration) (string, error) {
+// newToken is 32 random bytes in hex; callers store only hashToken of it.
+func newToken() (string, error) {
 	b := make([]byte, 32)
 	if _, err := rand.Read(b); err != nil {
 		return "", err
 	}
-	token := hex.EncodeToString(b)
-	_, err := s.Pool.Exec(ctx, "INSERT INTO sessions (token_hash, user_id, expires_at) VALUES ($1, $2, $3)",
+	return hex.EncodeToString(b), nil
+}
+
+// CreateSession returns a new random token; only its SHA-256 is stored. now is passed in so
+// callers control the clock.
+func (s *Store) CreateSession(ctx context.Context, userID int64, now time.Time, ttl time.Duration) (string, error) {
+	token, err := newToken()
+	if err != nil {
+		return "", err
+	}
+	_, err = s.Pool.Exec(ctx, "INSERT INTO sessions (token_hash, user_id, expires_at) VALUES ($1, $2, $3)",
 		hashToken(token), userID, now.Add(ttl))
 	return token, err
 }

@@ -2,8 +2,6 @@ package store
 
 import (
 	"context"
-	"crypto/rand"
-	"encoding/hex"
 	"errors"
 	"time"
 
@@ -57,21 +55,6 @@ func (s *Store) UserByName(ctx context.Context, username string) (User, error) {
 
 func (s *Store) UserByID(ctx context.Context, id int64) (User, error) {
 	return scanUser(s.Pool.QueryRow(ctx, "SELECT "+userCols+" FROM users WHERE id = $1", id))
-}
-
-// SetUploadToken replaces the user's upload token with a new random one; only its SHA-256 is stored.
-func (s *Store) SetUploadToken(ctx context.Context, userID int64) (string, error) {
-	b := make([]byte, 32)
-	if _, err := rand.Read(b); err != nil {
-		return "", err
-	}
-	token := hex.EncodeToString(b)
-	_, err := s.Pool.Exec(ctx, "UPDATE users SET token_hash = $2 WHERE id = $1", userID, hashToken(token))
-	return token, err
-}
-
-func (s *Store) UserByUploadToken(ctx context.Context, token string) (User, error) {
-	return scanUser(s.Pool.QueryRow(ctx, "SELECT "+userCols+" FROM users WHERE token_hash = $1", hashToken(token)))
 }
 
 func (s *Store) CountUsers(ctx context.Context) (int, error) {
