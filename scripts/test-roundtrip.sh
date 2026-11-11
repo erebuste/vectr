@@ -37,6 +37,7 @@ cleanup() {
 	cd / # Windows cannot delete the folder it is standing in
 	destroy "$tmp/a" "vectr-rt-a-$id"
 	destroy "$tmp/b" "vectr-rt-b-$id"
+	destroy "$tmp/c" "vectr-rt-c-$id"
 	rm -rf -- "$tmp"
 	docker rmi -f -- "$image" >/dev/null 2>&1 || true
 }
@@ -78,8 +79,11 @@ sha_of_link() { # sha_of_link <base url> <link path>
 port_a="$(free_port)"
 port_b="$(free_port)"
 while [ "$port_b" = "$port_a" ]; do port_b="$(free_port)"; done
+port_c="$(free_port)"
+while [ "$port_c" = "$port_a" ] || [ "$port_c" = "$port_b" ]; do port_c="$(free_port)"; done
 base_a="http://localhost:$port_a"
 base_b="http://localhost:$port_b"
+base_c="http://localhost:$port_c"
 
 echo "Building the image ..."
 (cd -- "$repo" && docker build --quiet --tag="$image" . >/dev/null) || fail "docker build"
@@ -105,6 +109,11 @@ link_path="/i/$name"
 echo "Exporting ..."
 (cd -- "$tmp/a" && COMPOSE_PROJECT_NAME="vectr-rt-a-$id" bash scripts/export.sh "$tmp/backup.tar.gz") || fail "export"
 [ -s "$tmp/backup.tar.gz" ] || fail "export wrote no archive"
+(cd -- "$tmp/a" && COMPOSE_PROJECT_NAME="vectr-rt-a-$id" docker compose ps --status running --services | grep -qx vectr) || fail "export did not start vectr again"
+[ "$(sha_of_link "$base_a" "$link_path")" = "$want_sha" ] || fail "stack A does not serve the file after export"
+if (cd -- "$tmp/a" && COMPOSE_PROJECT_NAME="vectr-rt-a-$id" bash scripts/export.sh "$tmp/backup.tar.gz") >/dev/null 2>&1; then
+	fail "export overwrote an existing archive"
+fi
 
 echo "Removing stack A ..."
 destroy "$tmp/a" "vectr-rt-a-$id"
@@ -122,5 +131,15 @@ if (cd -- "$tmp/b" && COMPOSE_PROJECT_NAME="vectr-rt-b-$id" bash scripts/import.
 	fail "a second import into a used stack was not refused"
 fi
 [ "$(sha_of_link "$base_b" "$link_path")" = "$want_sha" ] || fail "the link changed after the refused import"
+
+echo "Importing into a stack that has a user but no files must refuse and change nothing ..."
+new_stack "$tmp/c" "vectr-rt-c-$id" "$port_c" "$password_b"
+(cd -- "$tmp/c" && COMPOSE_PROJECT_NAME="vectr-rt-c-$id" docker compose up -d --wait >/dev/null) || fail "stack C did not start healthy"
+if refusal="$(cd -- "$tmp/c" && COMPOSE_PROJECT_NAME="vectr-rt-c-$id" bash scripts/import.sh "$tmp/backup.tar.gz" 2>&1)"; then
+	fail "import into a stack that already has users was not refused"
+fi
+printf '%s' "$refusal" | grep -q "already has users" || fail "the refusal does not say the database has users"
+[ -n "$(login "$base_c" "$password_b")" ] || fail "stack C's own admin cannot sign in after the refused import"
+[ -z "$(login "$base_c" "$password_a")" ] || fail "the refused import changed stack C's database"
 
 echo "ROUNDTRIP OK"
