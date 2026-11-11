@@ -6,6 +6,7 @@ import (
 	"log"
 	"net/http"
 	"os"
+	"sync"
 	"time"
 
 	"github.com/tagged/vectr/internal/config"
@@ -28,6 +29,7 @@ type server struct {
 	Deps
 	throttle       *Throttle // sign-in
 	unlockThrottle *Throttle // password-protected files
+	completing     sync.Map  // split upload ids being completed
 }
 
 func New(d Deps) http.Handler {
@@ -52,6 +54,10 @@ func New(d Deps) http.Handler {
 	mux.HandleFunc("POST /api/me/password", s.requireUser(s.changePassword))
 	mux.HandleFunc("POST /api/me/token", s.requireUser(s.regenerateToken))
 	mux.HandleFunc("POST /api/upload", s.requireUploader(s.upload))
+	mux.HandleFunc("POST /api/uploads", s.requireUploader(s.startUpload))
+	mux.HandleFunc("PUT /api/uploads/{id}/{index}", s.requireUploader(s.putPiece))
+	mux.HandleFunc("GET /api/uploads/{id}", s.requireUploader(s.uploadStatus))
+	mux.HandleFunc("POST /api/uploads/{id}/complete", s.requireUploader(s.completeUpload))
 	mux.HandleFunc("GET /i/{name}", s.serveFile) // GET also matches HEAD
 	mux.HandleFunc("POST /i/{name}", s.unlockFile)
 	mux.HandleFunc("GET /raw/{name}", s.serveRaw)

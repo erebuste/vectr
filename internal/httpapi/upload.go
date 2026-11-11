@@ -21,12 +21,14 @@ import (
 	"github.com/tagged/vectr/internal/store"
 )
 
-// UploadOptions are the optional per-upload settings (spec §6).
+// UploadOptions are the optional per-upload settings (spec §6). The JSON form (kept in
+// uploads.options until a split upload completes) holds PasswordHash, never Password.
 type UploadOptions struct {
-	Expires     *time.Duration
-	MaxViews    *int
-	Password    string
-	Application string
+	Expires      *time.Duration `json:"expires,omitempty"`
+	MaxViews     *int           `json:"maxViews,omitempty"`
+	Password     string         `json:"-"`
+	PasswordHash string         `json:"passwordHash,omitempty"` // used instead of hashing Password when set
+	Application  string         `json:"application,omitempty"`
 }
 
 const nameAlphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"
@@ -133,7 +135,7 @@ func (s *server) upload(w http.ResponseWriter, r *http.Request) {
 	}
 	tmp, n, err := s.Storage.SaveTemp(part, limit)
 	if errors.Is(err, storage.ErrTooBig) {
-		writeError(w, http.StatusRequestEntityTooLarge, fmt.Sprintf("File is larger than the limit of %s.", HumanSize(limit)))
+		tooBig(w, limit)
 		return
 	}
 	if err != nil {
@@ -145,7 +147,16 @@ func (s *server) upload(w http.ResponseWriter, r *http.Request) {
 		s.saveFailed(w, "finalize", err)
 		return
 	}
+	uploaded(w, base, f)
+}
+
+// uploaded is the reply to a finished upload, single-request or split.
+func uploaded(w http.ResponseWriter, base string, f store.File) {
 	writeJSON(w, http.StatusOK, map[string]string{"url": strings.TrimRight(base, "/") + "/i/" + f.Name, "name": f.Name})
+}
+
+func tooBig(w http.ResponseWriter, limit int64) {
+	writeError(w, http.StatusRequestEntityTooLarge, fmt.Sprintf("File is larger than the limit of %s.", HumanSize(limit)))
 }
 
 // firstFilePart returns the first multipart part named "file", or nil.
@@ -209,12 +220,15 @@ func (s *server) finalize(ctx context.Context, user store.User, tmpPath, origina
 		t := now.Add(*opts.Expires)
 		nf.ExpiresAt = &t
 	}
-	if opts.Password != "" {
+	if opts.PasswordHash == "" && opts.Password != "" {
 		hash, err := HashPassword(opts.Password)
 		if err != nil {
 			return fail(err)
 		}
-		nf.PasswordHash = &hash
+		opts.PasswordHash = hash
+	}
+	if opts.PasswordHash != "" {
+		nf.PasswordHash = &opts.PasswordHash
 	}
 	if opts.Application != "" {
 		nf.Application = &opts.Application

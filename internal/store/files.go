@@ -91,17 +91,3 @@ func (s *Store) DeadFiles(ctx context.Context, now time.Time) ([]File, error) {
 	}
 	return pgx.CollectRows(rows, func(r pgx.CollectableRow) (File, error) { return scanFile(r) })
 }
-
-// StaleUploads are the ids of split uploads started before olderThan.
-func (s *Store) StaleUploads(ctx context.Context, olderThan time.Time) ([]string, error) {
-	rows, err := s.Pool.Query(ctx, "SELECT id::text FROM uploads WHERE created_at < $1", olderThan)
-	if err != nil {
-		return nil, err
-	}
-	return pgx.CollectRows(rows, pgx.RowTo[string])
-}
-
-func (s *Store) DeleteUpload(ctx context.Context, id string) error {
-	_, err := s.Pool.Exec(ctx, "DELETE FROM uploads WHERE id = $1", id)
-	return err
-}
