@@ -2,6 +2,9 @@ package httpapi_test
 
 import (
 	"bytes"
+	"net/http"
+	"net/http/cookiejar"
+	"net/url"
 	"strings"
 	"testing"
 
@@ -106,11 +109,73 @@ func TestLargeTextNotColoured(t *testing.T) {
 	if res.StatusCode != 200 {
 		t.Fatalf("status %d", res.StatusCode)
 	}
-	if strings.Contains(body, `class="kd"`) || strings.Contains(body, `class="k"`) {
+	if strings.Contains(body, `class="kd"`) || strings.Contains(body, `class="k"`) || strings.Contains(body, `class="nx"`) {
 		t.Fatal("large file was coloured")
 	}
 	if !strings.Contains(body, `class="ln"`) {
 		t.Fatal("no line numbers")
+	}
+}
+
+func TestViewerShowsFirst4MB(t *testing.T) {
+	env := testutil.New(t)
+	const cap = 4_194_304
+	const marker = "MARKEREND!" // 10 bytes, only past the cap
+	if len(marker) != 10 {
+		t.Fatalf("marker len %d", len(marker))
+	}
+	src := append(bytes.Repeat([]byte("a"), cap), marker...)
+	path := upload(t, env, "big.txt", src, nil)
+	res := env.Get(t, path, map[string]string{"Accept": "text/html"})
+	body := readBody(t, res)
+	if res.StatusCode != 200 {
+		t.Fatalf("status %d", res.StatusCode)
+	}
+	if !strings.Contains(body, "Showing the first 4 MB. Open Raw for the whole file.") {
+		t.Fatal("viewer missing the truncation notice")
+	}
+	if strings.Contains(body, marker) {
+		t.Fatal("viewer included bytes past 4 MB")
+	}
+	if !strings.Contains(body, `class="ln"`) || !strings.Contains(body, "/raw/") {
+		t.Fatal("truncated viewer missing line numbers or the Raw link")
+	}
+}
+
+func TestRawPasswordThenViewerAndRaw(t *testing.T) {
+	env := testutil.New(t)
+	src := []byte("secret text\n")
+	path := upload(t, env, "notes.txt", src, map[string]string{"X-Vectr-Password": "hunter22"})
+	name := strings.TrimPrefix(path, "/i/")
+
+	jar, err := cookiejar.New(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	client := &http.Client{Jar: jar, Transport: env.Client.Transport,
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+
+	res := send(t, client, "GET", env.URL+"/raw/"+name, nil, map[string]string{"Accept": "text/html"})
+	body := readBody(t, res)
+	if res.StatusCode != 200 || !strings.Contains(body, `action="`+path+`"`) {
+		t.Fatalf("raw password page: status %d body %s", res.StatusCode, body)
+	}
+
+	res = send(t, client, "POST", env.URL+path, strings.NewReader(url.Values{"password": {"hunter22"}}.Encode()),
+		map[string]string{"Content-Type": "application/x-www-form-urlencoded"})
+	if body := readBody(t, res); res.StatusCode != 303 {
+		t.Fatalf("unlock: status %d body %s", res.StatusCode, body)
+	}
+
+	res = send(t, client, "GET", env.URL+path, nil, map[string]string{"Accept": "text/html"})
+	body = readBody(t, res)
+	if res.StatusCode != 200 || !strings.Contains(body, "secret text") || strings.Contains(body, "<form") {
+		t.Fatalf("viewer: status %d body %s", res.StatusCode, body)
+	}
+
+	res = send(t, client, "GET", env.URL+"/raw/"+name, nil, nil)
+	if body := readBody(t, res); res.StatusCode != 200 || body != string(src) {
+		t.Fatalf("raw: status %d body %q", res.StatusCode, body)
 	}
 }
 

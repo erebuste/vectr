@@ -24,6 +24,9 @@ var textPage = template.Must(template.ParseFS(templatesFS, "templates/text.html"
 // Files larger than this are shown with line numbers and no chroma colouring.
 const maxHighlightedBytes = 1_048_576
 
+// The viewer reads at most this many bytes. A larger file says so and points at Raw.
+const maxViewerBytes = 4_194_304
+
 // acceptsHTML reports whether Accept contains text/html, as a substring.
 func acceptsHTML(r *http.Request) bool {
 	return strings.Contains(r.Header.Get("Accept"), "text/html")
@@ -48,23 +51,23 @@ func (s *server) serveText(w http.ResponseWriter, r *http.Request, f store.File)
 		return
 	}
 	defer fh.Close()
-	src, err := io.ReadAll(fh)
+	src, err := io.ReadAll(io.LimitReader(fh, maxViewerBytes))
 	if err != nil {
 		s.Logger.Printf("text view %s: %v", f.Name, err)
 		plain(w, http.StatusInternalServerError, "Something went wrong.")
 		return
 	}
-	s.renderText(w, r, f, src)
+	s.renderText(w, r, f, src, f.Size > maxViewerBytes)
 }
 
-func (s *server) renderText(w http.ResponseWriter, r *http.Request, f store.File, src []byte) {
+func (s *server) renderText(w http.ResponseWriter, r *http.Request, f store.File, src []byte, truncated bool) {
 	nonce, err := newNonce()
 	if err != nil {
 		s.Logger.Printf("text view %s: %v", f.Name, err)
 		plain(w, http.StatusInternalServerError, "Something went wrong.")
 		return
 	}
-	code, css, lines, plainView, err := highlight(fileTitle(f), src, f.Size)
+	code, css, lines, plainView, err := s.highlight(fileTitle(f), src)
 	if err != nil {
 		s.Logger.Printf("text view %s: %v", f.Name, err)
 		plain(w, http.StatusInternalServerError, "Something went wrong.")
@@ -83,12 +86,12 @@ func (s *server) renderText(w http.ResponseWriter, r *http.Request, f store.File
 	err = textPage.Execute(w, struct {
 		Title, Nonce, RawURL, DownloadURL string
 		CSS                               template.CSS
-		Plain                             bool
+		Plain, Truncated                  bool
 		Lines                             []codeLine
 		Code                              template.HTML
 	}{
-		Title: fileTitle(f), Nonce: nonce, CSS: css, Plain: plainView, Lines: lines, Code: code,
-		RawURL: rawURL, DownloadURL: rawURL + "?download=1",
+		Title: fileTitle(f), Nonce: nonce, CSS: css, Plain: plainView, Truncated: truncated,
+		Lines: lines, Code: code, RawURL: rawURL, DownloadURL: rawURL + "?download=1",
 	})
 	if err != nil {
 		s.Logger.Printf("text view %s: %v", f.Name, err)
@@ -107,9 +110,9 @@ type codeLine struct {
 	Text string
 }
 
-// highlight returns chroma HTML, or plain lines when no lexer matches or the file is too big.
-// The stylesheet is the github-dark class CSS either way.
-func highlight(name string, src []byte, size int64) (template.HTML, template.CSS, []codeLine, bool, error) {
+// highlight returns chroma HTML, or plain lines when no lexer matches or the bytes read
+// exceed maxHighlightedBytes. The stylesheet is the github-dark class CSS either way.
+func (s *server) highlight(name string, src []byte) (template.HTML, template.CSS, []codeLine, bool, error) {
 	style := styles.Get("github-dark")
 	formatter := htmlfmt.New(htmlfmt.WithClasses(true), htmlfmt.WithLineNumbers(true))
 	var css bytes.Buffer
@@ -117,7 +120,7 @@ func highlight(name string, src []byte, size int64) (template.HTML, template.CSS
 		return "", "", nil, false, err
 	}
 	sheet := template.CSS(css.String())
-	if size > maxHighlightedBytes {
+	if len(src) > maxHighlightedBytes {
 		return "", sheet, plainLines(string(src)), true, nil
 	}
 	lexer := lexers.Match(name)
@@ -126,6 +129,7 @@ func highlight(name string, src []byte, size int64) (template.HTML, template.CSS
 	}
 	it, err := chroma.Coalesce(lexer).Tokenise(nil, string(src))
 	if err != nil {
+		s.Logger.Printf("text view %s: tokenise: %v", name, err)
 		return "", sheet, plainLines(string(src)), true, nil
 	}
 	var buf bytes.Buffer

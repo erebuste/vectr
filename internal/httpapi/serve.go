@@ -126,22 +126,32 @@ func setFileCache(h http.Header, f store.File) {
 	}
 }
 
+// unlockExpiry parses cookie vu_<name> ("<unix expiry>.<hex mac>") and returns the expiry.
+// ok is false when the cookie is missing or the expiry is not a number.
+func unlockExpiry(r *http.Request, name string) (exp int64, c *http.Cookie, ok bool) {
+	c, err := r.Cookie("vu_" + name)
+	if err != nil {
+		return 0, nil, false
+	}
+	expiry, _, found := strings.Cut(c.Value, ".")
+	if !found || !digits(expiry) {
+		return 0, nil, false
+	}
+	n, err := strconv.ParseInt(expiry, 10, 64)
+	if err != nil {
+		return 0, nil, false
+	}
+	return n, c, true
+}
+
 // mirrorRawCookie copies a valid unlock cookie onto /raw/<name>. The original cookie's Path
 // is /i/<name> (Task 4), so a browser that just opened the viewer would otherwise not send it.
 func (s *server) mirrorRawCookie(w http.ResponseWriter, r *http.Request, f store.File) {
 	if f.PasswordHash == nil {
 		return
 	}
-	c, err := r.Cookie("vu_" + f.Name)
-	if err != nil {
-		return
-	}
-	expiry, _, ok := strings.Cut(c.Value, ".")
-	if !ok || !digits(expiry) {
-		return
-	}
-	exp, err := strconv.ParseInt(expiry, 10, 64)
-	if err != nil {
+	exp, c, ok := unlockExpiry(r, f.Name)
+	if !ok {
 		return
 	}
 	maxAge := int(exp - s.Now().Unix())
@@ -236,16 +246,12 @@ func (s *server) unlockMAC(r *http.Request, name, expiry string) ([]byte, error)
 
 // unlocked checks the cookie "<unix expiry>.<hex mac>": not yet expired (per Deps.Now) and signed.
 func (s *server) unlocked(r *http.Request, name string) bool {
-	c, err := r.Cookie("vu_" + name)
-	if err != nil {
+	exp, c, ok := unlockExpiry(r, name)
+	if !ok || s.Now().Unix() >= exp {
 		return false
 	}
-	expiry, sig, ok := strings.Cut(c.Value, ".")
-	if !ok || !digits(expiry) {
-		return false
-	}
-	exp, err := strconv.ParseInt(expiry, 10, 64)
-	if err != nil || s.Now().Unix() >= exp {
+	expiry, sig, found := strings.Cut(c.Value, ".")
+	if !found {
 		return false
 	}
 	got, err := hex.DecodeString(sig)

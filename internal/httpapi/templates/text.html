@@ -15,6 +15,7 @@ a:focus, button:focus { outline: 2px solid #58a6ff; outline-offset: 1px; }
 #src { overflow: auto; }
 #src pre { margin: 0; }
 .ln { user-select: none; }
+.note { margin: 0; padding: 10px 16px; border-bottom: 1px solid #30363d; }
 </style>
 </head>
 <body>
@@ -24,6 +25,7 @@ a:focus, button:focus { outline: 2px solid #58a6ff; outline-offset: 1px; }
   <a href="{{.RawURL}}">Raw</a>
   <a href="{{.DownloadURL}}">Download</a>
 </header>
+{{if .Truncated}}<p class="note">Showing the first 4 MB. Open Raw for the whole file.</p>{{end}}
 <div id="src">
 {{if .Plain}}<pre class="chroma"><code>{{range .Lines}}<span class="line"><span class="ln">{{.N}}</span><span class="cl">{{.Text}}</span></span>{{end}}</code></pre>{{else}}{{.Code}}{{end}}
 </div>
