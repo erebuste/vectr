@@ -300,19 +300,30 @@ func TestSetUploadTokenConcurrentCreatesOneDefault(t *testing.T) {
 		token, err := env.Store.SetUploadToken(ctx, bob.ID)
 		done <- result{token, err}
 	}()
-	var got *result
-	select { // the fixed code waits for the lock; give unfixed code time to finish first
-	case r := <-done:
-		got = &r
-	case <-time.After(300 * time.Millisecond):
+	// Commit only once the rotation is seen waiting on our lock in this database. A rotation
+	// that finishes first never waited, so it raced us.
+	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+		select {
+		case r := <-done:
+			t.Fatalf("rotation finished without waiting for the user lock (err %v)", r.err)
+		default:
+		}
+		var waiting int
+		if err := env.Store.Pool.QueryRow(ctx, `SELECT count(*) FROM pg_stat_activity
+			WHERE datname = current_database() AND wait_event_type = 'Lock'`).Scan(&waiting); err != nil {
+			t.Fatal(err)
+		}
+		if waiting > 0 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("rotation never waited for the user lock")
+		}
 	}
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if got == nil {
-		r := <-done
-		got = &r
-	}
+	got := <-done
 	if got.err != nil {
 		t.Fatal(got.err)
 	}
