@@ -49,38 +49,10 @@ func (s *server) linkBase(ctx context.Context, user store.User, override string)
 	return effectiveDomain(domains, user)
 }
 
-// domainOverride is kept separate until Task 5 consolidates upload option resolution.
-func domainOverride(r *http.Request) (string, error) {
-	values, present := r.Header["X-Vectr-Domain"]
-	if !present {
-		return "", nil
-	}
-	if len(values) != 1 {
-		return "", store.ErrInvalidDomain
-	}
-	return store.NormalizeOrigin(values[0])
-}
-
-func (s *server) uploadDomain(w http.ResponseWriter, r *http.Request) (string, bool) {
-	override, err := domainOverride(r)
-	var base string
-	if err == nil {
-		base, err = s.linkBase(r.Context(), userFrom(r), override)
-	}
-	if errors.Is(err, store.ErrInvalidDomain) {
-		writeError(w, http.StatusBadRequest, "X-Vectr-Domain is not valid.")
-		return "", false
-	}
-	if err != nil {
-		s.saveFailed(w, "read upload domain", err)
-		return "", false
-	}
-	return base, true
-}
-
-// A split upload keeps its creation-time choice. Removed choices fall back to primary.
-func (s *server) splitLinkBase(ctx context.Context, user store.User, opts UploadOptions) (string, error) {
-	base, err := s.linkBase(ctx, user, opts.Domain)
+// savedLinkBase is the link origin for a saved choice (an uploader's domain, or the one a split
+// upload captured at creation); "" is the user's domain, and a since-removed choice the primary.
+func (s *server) savedLinkBase(ctx context.Context, user store.User, origin string) (string, error) {
+	base, err := s.linkBase(ctx, user, origin)
 	if errors.Is(err, store.ErrInvalidDomain) {
 		return s.linkBase(ctx, store.User{}, "")
 	}

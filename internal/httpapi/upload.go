@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"os"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -21,7 +22,7 @@ import (
 	"github.com/tagged/vectr/internal/store"
 )
 
-// UploadOptions are the optional per-upload settings (spec §6). The JSON form (kept in
+// UploadOptions are an upload's resolved options (resolveOptions). The JSON form (kept in
 // uploads.options until a split upload completes) holds PasswordHash, never Password.
 type UploadOptions struct {
 	Expires      *time.Duration `json:"expires,omitempty"`
@@ -29,7 +30,10 @@ type UploadOptions struct {
 	Password     string         `json:"-"`
 	PasswordHash string         `json:"passwordHash,omitempty"` // used instead of hashing Password when set
 	Application  string         `json:"application,omitempty"`
-	Domain       string         `json:"domain,omitempty"` // effective origin captured at split creation
+	Domain       string         `json:"domain,omitempty"` // the link's origin; a split upload re-checks it at completion
+	NameFormat   string         `json:"nameFormat,omitempty"`
+	Convert      string         `json:"convert,omitempty"`
+	KeepName     bool           `json:"keepName,omitempty"`
 }
 
 const nameAlphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"
@@ -51,13 +55,12 @@ func randomName() string {
 }
 
 // parseOptions reads the X-Vectr-* headers; msg is the refusal text for a bad one.
-func parseOptions(h http.Header) (o UploadOptions, msg string) {
+func parseOptions(h http.Header) (o requested, msg string) {
 	if v := h.Get("X-Vectr-Expires"); v != "" {
-		d, ok := parseExpires(v)
-		if !ok {
+		if _, ok := parseExpires(v); !ok && v != "never" {
 			return o, "X-Vectr-Expires is not a valid duration."
 		}
-		o.Expires = &d
+		o.Expires = v
 	}
 	if v := h.Get("X-Vectr-Max-Views"); v != "" {
 		n, err := strconv.Atoi(v)
@@ -65,6 +68,34 @@ func parseOptions(h http.Header) (o UploadOptions, msg string) {
 			return o, "X-Vectr-Max-Views is not a valid view limit."
 		}
 		o.MaxViews = &n
+	}
+	if v := h.Get("X-Vectr-Name-Format"); v != "" {
+		if !slices.Contains(nameFormats, v) {
+			return o, "X-Vectr-Name-Format is not valid."
+		}
+		o.NameFormat = v
+	}
+	if v := h.Get("X-Vectr-Convert"); v != "" {
+		if !slices.Contains(convertTargets, v) {
+			return o, "X-Vectr-Convert is not valid."
+		}
+		o.Convert = v
+	}
+	switch h.Get("X-Vectr-Keep-Name") {
+	case "":
+	case "on":
+		o.KeepName = new(true)
+	case "off":
+		o.KeepName = new(false)
+	default:
+		return o, "X-Vectr-Keep-Name is not valid."
+	}
+	if values, present := h["X-Vectr-Domain"]; present { // sent but empty is refused, not ignored
+		origin, err := store.NormalizeOrigin(values[0])
+		if len(values) != 1 || err != nil {
+			return o, "X-Vectr-Domain is not valid."
+		}
+		o.Domain = origin
 	}
 	o.Password = h.Get("X-Vectr-Password")
 	o.Application = h.Get("X-Vectr-Application")
@@ -105,20 +136,15 @@ func HumanSize(n int64) string {
 
 // upload streams the multipart field "file" to disk; the body is never held in memory.
 func (s *server) upload(w http.ResponseWriter, r *http.Request) {
-	opts, msg := parseOptions(r.Header)
-	if msg != "" {
-		writeError(w, http.StatusBadRequest, msg)
-		return
-	}
 	ctx := r.Context()
-	base, ok := s.uploadDomain(w, r)
-	if !ok {
-		return
-	}
 	settings := s.settings(ctx)
 	limit := settings.MaxUploadBytes
 	if limit < 1 {
 		writeError(w, http.StatusInternalServerError, "Something went wrong.")
+		return
+	}
+	opts, ok := s.uploadOptions(w, r, settings)
+	if !ok {
 		return
 	}
 	part := firstFilePart(r)
@@ -140,7 +166,7 @@ func (s *server) upload(w http.ResponseWriter, r *http.Request) {
 		s.saveFailed(w, "finalize", err)
 		return
 	}
-	uploaded(w, base, settings.Route, f)
+	uploaded(w, opts.Domain, settings.Route, f)
 }
 
 // uploaded is the reply to a finished upload, single-request or split.

@@ -78,6 +78,8 @@ func New(d Deps) http.Handler {
 	mux.HandleFunc("POST /api/logout", s.requireUser(s.logout))
 	mux.HandleFunc("GET /api/me", s.requireUser(s.me))
 	mux.HandleFunc("PUT /api/me/domain", s.requireUser(s.setUserDomain))
+	mux.HandleFunc("GET /api/me/upload-defaults", s.requireUser(s.getUploadDefaults))
+	mux.HandleFunc("PUT /api/me/upload-defaults", s.requireUser(s.putUploadDefaults))
 	mux.HandleFunc("GET /api/stats", s.requireUser(s.stats))
 	mux.HandleFunc("GET /api/export", s.requireUser(s.export))
 	mux.HandleFunc("POST /api/me/password", s.requireUser(s.changePassword))

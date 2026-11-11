@@ -20,12 +20,9 @@ import (
 // order (a piece sent again replaces the old one), asks which pieces arrived to resume, and
 // completes it. Pieces live in Storage.UploadDir(id)/<index> until then.
 
+// startUpload resolves and stores the upload's options now: later changes to the uploader or
+// defaults do not affect it.
 func (s *server) startUpload(w http.ResponseWriter, r *http.Request) {
-	opts, msg := parseOptions(r.Header)
-	if msg != "" {
-		writeError(w, http.StatusBadRequest, msg)
-		return
-	}
 	var in struct {
 		Filename string
 		Size     int64
@@ -39,15 +36,14 @@ func (s *server) startUpload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx := r.Context()
-	base, ok := s.uploadDomain(w, r)
-	if !ok {
-		return
-	}
-	opts.Domain = base
 	settings := s.settings(ctx)
 	limit := settings.MaxUploadBytes
 	if limit < 1 {
 		writeError(w, http.StatusInternalServerError, "Something went wrong.")
+		return
+	}
+	opts, ok := s.uploadOptions(w, r, settings)
+	if !ok {
 		return
 	}
 	if in.Size > limit {
@@ -188,7 +184,7 @@ func (s *server) uploadStatus(w http.ResponseWriter, r *http.Request) {
 			s.saveFailed(w, "read upload options", err)
 			return
 		}
-		base, err := s.splitLinkBase(r.Context(), userFrom(r), opts)
+		base, err := s.savedLinkBase(r.Context(), userFrom(r), opts.Domain)
 		if err != nil {
 			s.Logger.Printf("upload status: %v", err)
 			writeError(w, http.StatusInternalServerError, "Something went wrong.")
@@ -233,7 +229,7 @@ func (s *server) completeUpload(w http.ResponseWriter, r *http.Request) {
 		s.saveFailed(w, "read upload options", err)
 		return
 	}
-	base, err := s.splitLinkBase(ctx, userFrom(r), opts)
+	base, err := s.savedLinkBase(ctx, userFrom(r), opts.Domain)
 	if err != nil {
 		s.saveFailed(w, "read upload domain", err)
 		return
