@@ -161,6 +161,9 @@ func importZipline(args []string) error {
 	for _, s := range rep.Skipped {
 		fmt.Printf("skipped %s: %s\n", s.Name, s.Reason)
 	}
+	for _, n := range rep.Notes {
+		fmt.Printf("note %s: %s\n", n.Name, n.Text)
+	}
 	if err != nil || *dryRun {
 		return err
 	}

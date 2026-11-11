@@ -26,7 +26,8 @@ if [ "$#" -eq 4 ]; then
 fi
 zipline_user="${ZIPLINE_DB_USER:-zipline}"
 zipline_db="${ZIPLINE_DB_NAME:-zipline}"
-uploads="$(cd "$2" && pwd)" # absolute, for the bind mount; fails if the folder is missing
+# User-supplied values go after `--` or in --option=value form, so none can be read as an option.
+uploads="$(cd -- "$2" && pwd)" # absolute, for the bind mount; fails if the folder is missing
 cd "$(dirname "$0")/.."
 
 # Inside the db container its own POSTGRES_USER is the superuser.
@@ -36,9 +37,9 @@ vectr_psql() {
 
 echo "Copying Zipline's database from container $container ..."
 vectr_psql -d postgres -c "DROP DATABASE IF EXISTS zipline WITH (FORCE)" -c "CREATE DATABASE zipline"
-docker exec "$container" pg_dump -U "$zipline_user" --no-owner --no-privileges "$zipline_db" |
+docker exec -- "$container" pg_dump --username="$zipline_user" --dbname="$zipline_db" --no-owner --no-privileges |
 	vectr_psql -d zipline >/dev/null
 
 echo "Importing files from $uploads ..."
 docker compose run --rm -v "$uploads:/zipline-uploads:ro" vectr \
-	import-zipline -zipline-db zipline -uploads /zipline-uploads -user "$user" ${dry_run[@]+"${dry_run[@]}"}
+	import-zipline -zipline-db zipline -uploads /zipline-uploads -user="$user" ${dry_run[@]+"${dry_run[@]}"}

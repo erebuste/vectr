@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/url"
@@ -338,6 +339,77 @@ func TestImportAssignsToChosenUser(t *testing.T) {
 		if row := f.row(t, name); row.UserID != owner.ID {
 			t.Errorf("%s user_id %d, want %d", name, row.UserID, owner.ID)
 		}
+	}
+}
+
+// getBytes fetches /i/name and fails unless it serves want.
+func (f *fixture) getBytes(t *testing.T, name string, want []byte) {
+	t.Helper()
+	res := f.env.Get(t, "/i/"+name, nil)
+	body, _ := io.ReadAll(res.Body)
+	if res.StatusCode != 200 || string(body) != string(want) {
+		t.Fatalf("GET /i/%s: status %d, body %q", name, res.StatusCode, body)
+	}
+}
+
+// A run stopped after placing the bytes but before inserting the row: the rerun imports it.
+func TestImportPlacedFileWithoutRow(t *testing.T) {
+	f := setup(t)
+	f.addFile(t, "a.png", pngBytes)
+	if err := os.WriteFile(f.env.Storage.FilePath("a.png"), []byte("partial"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	wantReport(t, f.run(t, f.options(false)), zipline.Report{Found: 1, Imported: 1})
+	f.getBytes(t, "a.png", pngBytes)
+}
+
+// A row whose bytes are gone from Vectr's files folder gets them back from Zipline.
+func TestImportRestoresMissingBytes(t *testing.T) {
+	f := setup(t)
+	f.addFile(t, "a.png", pngBytes)
+	f.run(t, f.options(false))
+	if err := os.Remove(f.env.Storage.FilePath("a.png")); err != nil {
+		t.Fatal(err)
+	}
+	wantReport(t, f.run(t, f.options(true)), zipline.Report{Found: 1, Imported: 1,
+		Notes: []zipline.Note{{Name: "a.png", Text: "restored missing bytes"}}})
+	if _, err := os.Stat(f.env.Storage.FilePath("a.png")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("dry run restored the bytes: %v", err)
+	}
+	wantReport(t, f.run(t, f.options(false)), zipline.Report{Found: 1, Imported: 1,
+		Notes: []zipline.Note{{Name: "a.png", Text: "restored missing bytes"}}})
+	f.getBytes(t, "a.png", pngBytes)
+	wantReport(t, f.run(t, f.options(false)), zipline.Report{Found: 1, AlreadyPresent: 1})
+}
+
+func TestImportSymlinkOutsideUploads(t *testing.T) {
+	f := setup(t)
+	outside := filepath.Join(t.TempDir(), "secret.png")
+	if err := os.WriteFile(outside, pngBytes, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	f.addFile(t, "evil.png", nil)
+	if err := os.Symlink(outside, filepath.Join(f.uploads, "evil.png")); err != nil {
+		t.Fatal(err)
+	}
+	wantReport(t, f.run(t, f.options(false)), zipline.Report{Found: 1,
+		Skipped: []zipline.Skip{{Name: "evil.png", Reason: "not a regular file"}}})
+	if _, err := os.Lstat(f.env.Storage.FilePath("evil.png")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("published through a symlink: %v", err)
+	}
+	if _, err := f.env.Store.FileByName(context.Background(), "evil.png"); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("row for symlink: %v", err)
+	}
+}
+
+func TestImportNotesSizeDifference(t *testing.T) {
+	f := setup(t)
+	f.addFile(t, "a.png", pngBytes)
+	f.zexec(t, `UPDATE "File" SET size = 999`)
+	wantReport(t, f.run(t, f.options(false)), zipline.Report{Found: 1, Imported: 1,
+		Notes: []zipline.Note{{Name: "a.png", Text: fmt.Sprintf("size %d bytes, Zipline recorded 999", len(pngBytes))}}})
+	if row := f.row(t, "a.png"); row.Size != int64(len(pngBytes)) {
+		t.Fatalf("size %d", row.Size)
 	}
 }
 

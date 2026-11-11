@@ -7,9 +7,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"math"
 	"os"
-	"path/filepath"
 	"strings"
 	"time"
 
@@ -31,15 +31,20 @@ type Options struct {
 
 type Skip struct{ Name, Reason string }
 
+// Note is something the owner should know about a file that was handled anyway.
+type Note struct{ Name, Text string }
+
 type Report struct {
 	Found, Imported, AlreadyPresent int
 	Skipped                         []Skip
+	Notes                           []Note
 }
 
 // ziplineFile is one row of Zipline's "File" table (see testdata/zipline-v4.3.2-schema.sql).
 type ziplineFile struct {
 	Name         string
 	OriginalName *string
+	Size         int64
 	CreatedAt    time.Time
 	DeletesAt    *time.Time
 	MaxViews     *int
@@ -54,7 +59,7 @@ func readFiles(ctx context.Context, db *pgxpool.Pool) ([]ziplineFile, error) {
 	}
 	defer tx.Rollback(ctx)
 	// "createdAt" and "deletesAt" are timestamp without time zone holding UTC (Prisma); pgx reads them as UTC.
-	rows, err := tx.Query(ctx, `SELECT "name", "originalName", "createdAt", "deletesAt", "maxViews", "views", "password"
+	rows, err := tx.Query(ctx, `SELECT "name", "originalName", "size", "createdAt", "deletesAt", "maxViews", "views", "password"
 		FROM "File" ORDER BY "createdAt", "id"`)
 	if err != nil {
 		return nil, fmt.Errorf("read the Zipline database: %w", err)
@@ -74,86 +79,170 @@ func Import(ctx context.Context, o Options) (Report, error) {
 	if err != nil {
 		return rep, err
 	}
+	// Every source lookup stays inside the uploads folder, whatever symlinks it holds.
+	root, err := os.OpenRoot(o.UploadsDir)
+	if err != nil {
+		return rep, fmt.Errorf("open the Zipline uploads folder: %w", err)
+	}
+	defer root.Close()
 	for _, zf := range files {
 		rep.Found++
-		reason, err := importOne(ctx, o, zf)
+		r, err := importOne(ctx, o, root, zf)
 		switch {
 		case err != nil:
 			return rep, fmt.Errorf("%s: %w", zf.Name, err)
-		case errors.Is(reason, errPresent):
+		case r.present:
 			rep.AlreadyPresent++
-		case reason != nil:
-			rep.Skipped = append(rep.Skipped, Skip{Name: zf.Name, Reason: reason.Error()})
+		case r.skip != "":
+			rep.Skipped = append(rep.Skipped, Skip{Name: zf.Name, Reason: r.skip})
 		default:
 			rep.Imported++
+			for _, n := range r.notes {
+				rep.Notes = append(rep.Notes, Note{Name: zf.Name, Text: n})
+			}
 		}
 	}
 	return rep, nil
 }
 
-var errPresent = errors.New("already present")
+// result is one file's outcome: already present, skipped (skip is the reason), or imported (with notes).
+type result struct {
+	present bool
+	skip    string
+	notes   []string
+}
 
 func safeName(n string) bool {
 	return n != "" && n != "." && n != ".." && !strings.ContainsAny(n, "/\\\x00")
 }
 
-// importOne returns a non-nil reason when the file is not imported (errPresent, or a skip), and err
-// when the run must stop.
-func importOne(ctx context.Context, o Options, zf ziplineFile) (reason, err error) {
+// importOne places the bytes first and inserts the row last, so an interrupted run leaves at worst a
+// file without a row, which the next run replaces. A row whose bytes are missing gets them back.
+func importOne(ctx context.Context, o Options, root *os.Root, zf ziplineFile) (r result, err error) {
 	if !safeName(zf.Name) {
-		return errors.New("name is not safe as a file name"), nil
+		return result{skip: "name is not safe as a file name"}, nil
 	}
-	if _, err := o.Store.FileByName(ctx, zf.Name); err == nil {
-		return errPresent, nil
-	} else if !errors.Is(err, store.ErrNotFound) {
-		return nil, err
+	dest := o.Storage.FilePath(zf.Name)
+	restore := false
+	row, err := o.Store.FileByName(ctx, zf.Name)
+	switch {
+	case err == nil:
+		_, err := os.Lstat(dest)
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			return r, err
+		}
+		// Restore only bytes that are gone, and only for the row this Zipline file made (same creation time).
+		if err == nil || !row.CreatedAt.Equal(zf.CreatedAt) {
+			return result{present: true}, nil
+		}
+		restore = true
+		r.notes = append(r.notes, "restored missing bytes")
+	case !errors.Is(err, store.ErrNotFound):
+		return r, err
 	}
 	// Zipline v4.3.2 hashes with node "argon2" defaults (argon2id); Vectr checks only argon2id.
-	if zf.Password != nil && !strings.HasPrefix(*zf.Password, "$argon2id$") {
-		return errors.New("password in a form Vectr cannot check"), nil
+	if !restore && zf.Password != nil && !strings.HasPrefix(*zf.Password, "$argon2id$") {
+		return result{skip: "password in a form Vectr cannot check"}, nil
 	}
-	src, err := os.Open(filepath.Join(o.UploadsDir, zf.Name))
-	if errors.Is(err, os.ErrNotExist) {
-		return errors.New("file missing in the Zipline uploads folder"), nil
-	} else if err != nil {
-		return nil, err
+	src, size, skip, err := openSource(root, zf.Name)
+	if err != nil || skip != "" {
+		return result{skip: skip}, err
 	}
 	defer src.Close()
-	if fi, err := src.Stat(); err != nil {
-		return nil, err
-	} else if !fi.Mode().IsRegular() {
-		return errors.New("file missing in the Zipline uploads folder"), nil
-	}
 	if o.DryRun {
-		return nil, nil
+		return withSizeNote(r, size, zf.Size), nil
 	}
 
 	tmp, size, err := o.Storage.SaveTemp(src, math.MaxInt64)
 	if err != nil {
-		return nil, err
+		return r, err
 	}
-	defer os.Remove(tmp) // a no-op once renamed into place
+	defer os.Remove(tmp) // dest is a hard link to it, so this only drops the temp name
+	if err := place(tmp, dest); err != nil {
+		return r, err
+	}
+	if restore {
+		return withSizeNote(r, size, zf.Size), nil
+	}
 	mt, err := httpapi.DetectMime(tmp, zf.Name)
-	if err != nil {
-		return nil, err
-	}
-	nf := store.NewFile{UserID: o.UserID, Name: zf.Name, Mime: mt, Kind: httpapi.KindOf(mt, zf.Name), Size: size,
-		PasswordHash: zf.Password, MaxViews: zf.MaxViews, ExpiresAt: zf.DeletesAt, CreatedAt: &zf.CreatedAt,
-		Views: zf.Views}
-	if zf.OriginalName != nil {
-		nf.OriginalName = *zf.OriginalName
-	}
-	f, err := o.Store.InsertFile(ctx, nf)
-	if errors.Is(err, store.ErrTaken) { // a duplicate name within Zipline, or a concurrent run
-		return errPresent, nil
-	} else if err != nil {
-		return nil, err
-	}
-	if err := os.Rename(tmp, o.Storage.FilePath(f.Name)); err != nil {
-		if derr := o.Store.DeleteFile(context.WithoutCancel(ctx), f.ID); derr != nil {
-			err = errors.Join(err, derr)
+	if err == nil {
+		nf := store.NewFile{UserID: o.UserID, Name: zf.Name, Mime: mt, Kind: httpapi.KindOf(mt, zf.Name), Size: size,
+			PasswordHash: zf.Password, MaxViews: zf.MaxViews, ExpiresAt: zf.DeletesAt, CreatedAt: &zf.CreatedAt,
+			Views: zf.Views}
+		if zf.OriginalName != nil {
+			nf.OriginalName = *zf.OriginalName
 		}
-		return nil, err
+		_, err = o.Store.InsertFile(ctx, nf)
 	}
-	return nil, nil
+	if err != nil {
+		// Take back only our own bytes: on ErrTaken another writer owns the name, and its file may
+		// already have replaced ours.
+		if mine, serr := sameFile(tmp, dest); serr == nil && mine {
+			if rerr := os.Remove(dest); rerr != nil {
+				err = errors.Join(err, rerr)
+			}
+		}
+		if errors.Is(err, store.ErrTaken) { // a duplicate name within Zipline, or a concurrent writer
+			return result{present: true}, nil
+		}
+		return r, err
+	}
+	return withSizeNote(r, size, zf.Size), nil
+}
+
+func withSizeNote(r result, size, recorded int64) result {
+	if size != recorded {
+		r.notes = append(r.notes, fmt.Sprintf("size %d bytes, Zipline recorded %d", size, recorded))
+	}
+	return r
+}
+
+// openSource opens a regular file in the uploads folder. Symlinks are not followed; anything but a
+// regular file is a skip.
+func openSource(root *os.Root, name string) (f *os.File, size int64, skip string, err error) {
+	fi, err := root.Lstat(name)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, 0, "file missing in the Zipline uploads folder", nil
+	} else if err != nil {
+		return nil, 0, "", err
+	}
+	if !fi.Mode().IsRegular() {
+		return nil, 0, "not a regular file", nil
+	}
+	if f, err = root.Open(name); err != nil {
+		return nil, 0, "", err
+	}
+	// Recheck the opened file, in case the name was swapped after Lstat.
+	if fi, err = f.Stat(); err != nil || !fi.Mode().IsRegular() {
+		f.Close()
+		if err != nil {
+			return nil, 0, "", err
+		}
+		return nil, 0, "not a regular file", nil
+	}
+	return f, fi.Size(), "", nil
+}
+
+// place hard-links tmp at dest, so tmp keeps identifying the bytes this run placed. A file already at
+// dest has no row (Vectr inserts rows before placing bytes), so an interrupted run left it: replace it.
+func place(tmp, dest string) error {
+	err := os.Link(tmp, dest)
+	if errors.Is(err, fs.ErrExist) {
+		if err = os.Remove(dest); err == nil {
+			err = os.Link(tmp, dest)
+		}
+	}
+	return err
+}
+
+func sameFile(a, b string) (bool, error) {
+	fa, err := os.Stat(a)
+	if err != nil {
+		return false, err
+	}
+	fb, err := os.Stat(b)
+	if err != nil {
+		return false, err
+	}
+	return os.SameFile(fa, fb), nil
 }
