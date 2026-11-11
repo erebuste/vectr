@@ -1,6 +1,6 @@
 # Vectr — upload options and Zipline's admin features (design)
 
-Date: 2026-11-11. Status: draft, awaiting the owner's approval.
+Date: 2026-11-11. Status: approved by the owner 2026-11-11.
 Builds on `docs/superpowers/specs/2026-11-10-vectr-design.md` (the "main design"), built on branch `build/v1`.
 **Supersedes** `docs/superpowers/specs/2026-11-11-upload-options-design.md`: everything in that document is
 carried over here (sections 3–5 and 7), with the changes the owner asked for afterwards.
