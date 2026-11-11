@@ -35,16 +35,23 @@ func (s *server) apiNotFound(w http.ResponseWriter, _ *http.Request) {
 	writeError(w, http.StatusNotFound, "Not found.")
 }
 
-// defaultRoute stays out of the panel after a route change, so old links 404 plainly.
-const defaultRoute = "/i"
-
 // fixedPath reports whether p belongs to the mux's own routes: /api, /raw and /healthz.
 func fixedPath(p string) bool {
 	return under(p, "/api") || under(p, "/raw") || p == "/healthz"
 }
 
-func panelExcluded(p, route string) bool {
-	return fixedPath(p) || under(p, route) || under(p, defaultRoute)
+// panelExcluded keeps the current and every retired file route out of the panel,
+// so links on an old route 404 plainly.
+func panelExcluded(p, route string, retired []string) bool {
+	if fixedPath(p) || under(p, route) {
+		return true
+	}
+	for _, old := range retired {
+		if under(p, old) {
+			return true
+		}
+	}
+	return false
 }
 
 func under(p, prefix string) bool {

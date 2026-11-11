@@ -2,9 +2,11 @@ package httpapi_test
 
 import (
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 
+	"github.com/tagged/vectr/internal/httpapi"
 	"github.com/tagged/vectr/internal/testutil"
 )
 
@@ -66,6 +68,50 @@ func TestRouteChangeOldRouteNotPanel(t *testing.T) {
 	// Panel pages still work.
 	if res := env.Get(t, "/files", nil); res.StatusCode != 200 || readBody(t, res) != page {
 		t.Fatalf("/files: status %d", res.StatusCode)
+	}
+}
+
+func TestRouteRetiredRoutesStayNotFound(t *testing.T) {
+	const page = "<!doctype html>panel-index"
+	env := testutil.New(t, panelWithIndex(page))
+	name := strings.TrimPrefix(upload(t, env, "shot.png", pngBytes, nil), "/i/")
+	wantServed := func(p string) {
+		t.Helper()
+		if res := env.Get(t, p, nil); res.StatusCode != 200 || readBody(t, res) != string(pngBytes) {
+			t.Fatalf("%s: status %d", p, res.StatusCode)
+		}
+	}
+	wantRetired := func(p string) {
+		t.Helper()
+		wantNotFound(t, env.Get(t, p, nil))
+		res := send(t, env.Client, "HEAD", env.URL+p, nil, nil)
+		if ct := res.Header.Get("Content-Type"); res.StatusCode != 404 || !strings.HasPrefix(ct, "text/plain") {
+			t.Fatalf("HEAD %s: status %d type %q, want 404 text/plain", p, res.StatusCode, ct)
+		}
+	}
+	setRoute(t, env, "/f")
+	setRoute(t, env, "/g")
+	wantServed("/g/" + name)
+	wantRetired("/i/" + name)
+	wantRetired("/f/" + name)
+	wantRetired("/f/unknown")
+
+	// A retired route chosen again is active again; the one it replaced is retired.
+	setRoute(t, env, "/f")
+	wantServed("/f/" + name)
+	wantRetired("/g/" + name)
+	wantRetired("/i/" + name)
+	if res := env.Get(t, "/files", nil); res.StatusCode != 200 || readBody(t, res) != page {
+		t.Fatalf("/files: status %d", res.StatusCode)
+	}
+
+	// Retired routes are persisted, not process-local.
+	d := httpapi.Deps{Store: env.Store, Storage: env.Storage}
+	panelWithIndex(page)(&d)
+	restarted := httptest.NewTLSServer(httpapi.New(d))
+	defer restarted.Close()
+	for _, p := range []string{"/i/" + name, "/g/" + name} {
+		wantNotFound(t, send(t, env.Client, "GET", restarted.URL+p, nil, nil))
 	}
 }
 

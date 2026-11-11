@@ -23,6 +23,9 @@ type ServerSettings struct {
 	WordSeparator     string            `json:"wordSeparator"`
 	Convert           string            `json:"convert"`
 	RateLimit         RateLimitSettings `json:"rateLimit"`
+	// RetiredRoutes are earlier file routes; their links 404. Stored under its own key,
+	// never shown to or set by the admin.
+	RetiredRoutes []string `json:"-"`
 }
 
 type RateLimitSettings struct {
@@ -49,7 +52,7 @@ func (s *Store) ServerSettings(ctx context.Context) (ServerSettings, error) {
 	settings := DefaultServerSettings()
 	// One statement gives a consistent snapshot of both rows. The legacy size key
 	// remains authoritative for existing installations and tooling.
-	rows, err := s.Pool.Query(ctx, "SELECT key, value FROM settings WHERE key IN ('server_settings', 'max_upload_bytes')")
+	rows, err := s.Pool.Query(ctx, "SELECT key, value FROM settings WHERE key IN ('server_settings', 'max_upload_bytes', 'retired_routes')")
 	if err != nil {
 		return settings, err
 	}
@@ -62,6 +65,10 @@ func (s *Store) ServerSettings(ctx context.Context) (ServerSettings, error) {
 		}
 		if key == "max_upload_bytes" {
 			limit = value
+		} else if key == "retired_routes" {
+			if err := json.Unmarshal([]byte(value), &settings.RetiredRoutes); err != nil {
+				return settings, fmt.Errorf("decode retired routes: %w", err)
+			}
 		} else if err := json.Unmarshal([]byte(value), &settings); err != nil {
 			return settings, fmt.Errorf("decode server settings: %w", err)
 		}
@@ -101,7 +108,12 @@ func setServerSettings(ctx context.Context, tx pgx.Tx, settings ServerSettings) 
 	if err != nil {
 		return err
 	}
-	for _, kv := range [][2]string{{"server_settings", string(b)}, {"max_upload_bytes", strconv.FormatInt(settings.MaxUploadBytes, 10)}} {
+	retired, err := json.Marshal(settings.RetiredRoutes)
+	if err != nil {
+		return err
+	}
+	for _, kv := range [][2]string{{"server_settings", string(b)}, {"max_upload_bytes", strconv.FormatInt(settings.MaxUploadBytes, 10)},
+		{"retired_routes", string(retired)}} {
 		if _, err := tx.Exec(ctx, `INSERT INTO settings (key, value) VALUES ($1, $2)
 			ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value`, kv[0], kv[1]); err != nil {
 			return err

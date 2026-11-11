@@ -24,6 +24,7 @@ func (s *server) cachedSettings(ctx context.Context) (store.ServerSettings, erro
 	settings := *s.settingsCache
 	settings.DisabledExt = slices.Clone(settings.DisabledExt)
 	settings.RateLimit.AllowList = slices.Clone(settings.RateLimit.AllowList)
+	settings.RetiredRoutes = slices.Clone(settings.RetiredRoutes)
 	return settings, nil
 }
 

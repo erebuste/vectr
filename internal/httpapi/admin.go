@@ -7,6 +7,7 @@ import (
 	"math"
 	"net"
 	"net/http"
+	"slices"
 	"strconv"
 	"time"
 
@@ -204,6 +205,10 @@ func (s *server) putSettings(w http.ResponseWriter, r *http.Request) {
 	if msg := validateServerSettings(in); msg != "" {
 		writeError(w, http.StatusBadRequest, msg)
 		return
+	}
+	// Links on a route the admin moved away from must keep 404ing, not fall to the panel.
+	if in.Route != current.Route && !slices.Contains(current.RetiredRoutes, current.Route) {
+		in.RetiredRoutes = append(slices.Clone(current.RetiredRoutes), current.Route)
 	}
 	if err := s.Store.SetServerSettings(r.Context(), in); err != nil {
 		s.adminFailed(w, "put settings", err)

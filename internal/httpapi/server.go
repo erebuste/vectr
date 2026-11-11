@@ -130,7 +130,7 @@ func (p panelFallback) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
-	if (r.Method == http.MethodGet || r.Method == http.MethodHead) && !panelExcluded(r.URL.Path, settings.Route) {
+	if (r.Method == http.MethodGet || r.Method == http.MethodHead) && !panelExcluded(r.URL.Path, settings.Route, settings.RetiredRoutes) {
 		p.srv.panel(w, r)
 		return
 	}
