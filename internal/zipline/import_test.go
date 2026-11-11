@@ -413,6 +413,39 @@ func TestImportNotesSizeDifference(t *testing.T) {
 	}
 }
 
+func TestImportRefusesWhileAnotherRuns(t *testing.T) {
+	f := setup(t)
+	ctx := context.Background()
+	f.addFile(t, "a.png", pngBytes)
+	other, err := f.env.Store.Pool.Acquire(ctx) // stands in for a running import
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer other.Release()
+	if _, err := other.Exec(ctx, "SELECT pg_advisory_lock($1)", zipline.LockKey); err != nil {
+		t.Fatal(err)
+	}
+	for _, dry := range []bool{true, false} {
+		rep, err := zipline.Import(ctx, f.options(dry))
+		if err == nil || err.Error() != "Another import is already running." {
+			t.Fatalf("dry %v: err %v", dry, err)
+		}
+		wantReport(t, rep, zipline.Report{})
+	}
+	if _, err := f.env.Store.FileByName(ctx, "a.png"); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("row while locked: %v", err)
+	}
+	if _, err := os.Lstat(f.env.Storage.FilePath("a.png")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("file while locked: %v", err)
+	}
+	if _, err := other.Exec(ctx, "SELECT pg_advisory_unlock($1)", zipline.LockKey); err != nil {
+		t.Fatal(err)
+	}
+	wantReport(t, f.run(t, f.options(false)), zipline.Report{Found: 1, Imported: 1})
+	// The lock is released after the run: another run can take it.
+	wantReport(t, f.run(t, f.options(false)), zipline.Report{Found: 1, AlreadyPresent: 1})
+}
+
 func TestImportKindComputedByVectr(t *testing.T) {
 	f := setup(t)
 	f.addFile(t, "a.gif", gifBytes) // Zipline's type column says application/octet-stream

@@ -31,6 +31,9 @@ type Options struct {
 
 type Skip struct{ Name, Reason string }
 
+// LockKey is the session-level pg_advisory_lock key on Vectr's database that serializes imports.
+const LockKey = 7_465_637_473 // db's migration lock + 1
+
 // Note is something the owner should know about a file that was handled anyway.
 type Note struct{ Name, Text string }
 
@@ -73,8 +76,12 @@ func readFiles(ctx context.Context, db *pgxpool.Pool) ([]ziplineFile, error) {
 
 // Import copies every Zipline file not yet in Vectr. Skips are listed in the report; an error stops
 // the run, and the report then covers the files handled so far.
-func Import(ctx context.Context, o Options) (Report, error) {
-	var rep Report
+func Import(ctx context.Context, o Options) (rep Report, err error) {
+	unlock, err := lockImports(ctx, o.Store)
+	if err != nil {
+		return rep, err
+	}
+	defer unlock()
 	files, err := readFiles(ctx, o.ZiplineDB)
 	if err != nil {
 		return rep, err
@@ -103,6 +110,33 @@ func Import(ctx context.Context, o Options) (Report, error) {
 		}
 	}
 	return rep, nil
+}
+
+// lockImports takes LockKey on one connection held until unlock, so only one import runs at a time
+// (place replaces destination files, which is safe only without a concurrent import).
+func lockImports(ctx context.Context, st *store.Store) (unlock func(), err error) {
+	conn, err := st.Pool.Acquire(ctx)
+	if err != nil {
+		return nil, err
+	}
+	var ok bool
+	if err := conn.QueryRow(ctx, "SELECT pg_try_advisory_lock($1)", LockKey).Scan(&ok); err != nil || !ok {
+		conn.Release()
+		if err == nil {
+			err = errors.New("Another import is already running.")
+		}
+		return nil, err
+	}
+	return func() {
+		uctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancel()
+		if _, err := conn.Exec(uctx, "SELECT pg_advisory_unlock($1)", LockKey); err != nil {
+			// Never return a connection that may still hold the lock to the pool; closing it releases the lock.
+			conn.Hijack().Close(uctx)
+			return
+		}
+		conn.Release()
+	}, nil
 }
 
 // result is one file's outcome: already present, skipped (skip is the reason), or imported (with notes).
