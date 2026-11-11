@@ -413,7 +413,7 @@ func TestSettingsRoundTrip(t *testing.T) {
 	adminRequest(t, a, "PUT", e.URL+"/api/admin/settings", `{"linkBaseUrl":"https://x.example","maxUploadBytes":8}`, 204)
 	res := adminRequest(t, a, "GET", e.URL+"/api/admin/settings", "", 200)
 	m := decode(t, res)
-	if m["linkBaseUrl"] != "https://x.example" || m["maxUploadBytes"] != float64(8) || len(m) != 2 {
+	if m["linkBaseUrl"] != "https://x.example" || m["maxUploadBytes"] != float64(8) || m["route"] != "/i" {
 		t.Fatalf("settings: %v", m)
 	}
 	status, reply := e.Upload(t, e.AdminToken, "x.txt", []byte("abc"), nil)
@@ -554,6 +554,9 @@ func TestAdminSettingsUpdateRollsBack(t *testing.T) {
 	res := adminRequest(t, a, "GET", e.URL+"/api/admin/settings", "", 200)
 	if m := decode(t, res); m["linkBaseUrl"] != "https://i.tagged.icu" || m["maxUploadBytes"] != float64(10737418240) {
 		t.Fatalf("partial update: %v", m)
+	}
+	if _, err := e.Store.Setting(context.Background(), "server_settings"); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("server settings escaped rollback: %v", err)
 	}
 }
 

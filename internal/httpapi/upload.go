@@ -102,14 +102,6 @@ func HumanSize(n int64) string {
 	return strings.TrimSuffix(strconv.FormatFloat(v, 'f', 1, 64), ".0") + " " + units[unit]
 }
 
-func (s *server) maxUploadBytes(ctx context.Context) (int64, error) {
-	v, err := s.Store.Setting(ctx, "max_upload_bytes")
-	if err != nil {
-		return 0, err
-	}
-	return strconv.ParseInt(v, 10, 64)
-}
-
 // upload streams the multipart field "file" to disk; the body is never held in memory.
 func (s *server) upload(w http.ResponseWriter, r *http.Request) {
 	opts, msg := parseOptions(r.Header)
@@ -123,9 +115,10 @@ func (s *server) upload(w http.ResponseWriter, r *http.Request) {
 		s.saveFailed(w, "read link_base_url", err)
 		return
 	}
-	limit, err := s.maxUploadBytes(ctx)
-	if err != nil {
-		s.saveFailed(w, "read max_upload_bytes", err)
+	settings := s.settings(ctx)
+	limit := settings.MaxUploadBytes
+	if limit < 1 {
+		writeError(w, http.StatusInternalServerError, "Something went wrong.")
 		return
 	}
 	part := firstFilePart(r)

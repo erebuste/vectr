@@ -3,6 +3,7 @@ package httpapi
 import (
 	"encoding/json"
 	"errors"
+	"io"
 	"math"
 	"net"
 	"net/http"
@@ -172,8 +173,8 @@ func (s *server) deleteUser(w http.ResponseWriter, r *http.Request) {
 }
 
 type adminSettings struct {
-	LinkBaseURL    string `json:"linkBaseUrl"`
-	MaxUploadBytes int64  `json:"maxUploadBytes"`
+	store.ServerSettings
+	LinkBaseURL string `json:"linkBaseUrl"`
 }
 
 func (s *server) getSettings(w http.ResponseWriter, r *http.Request) {
@@ -181,7 +182,7 @@ func (s *server) getSettings(w http.ResponseWriter, r *http.Request) {
 	var err error
 	settings.LinkBaseURL, err = s.Store.Setting(r.Context(), "link_base_url")
 	if err == nil {
-		settings.MaxUploadBytes, err = s.maxUploadBytes(r.Context())
+		settings.ServerSettings, err = s.cachedSettings(r.Context())
 	}
 	if err != nil {
 		s.adminFailed(w, "get settings", err)
@@ -191,8 +192,24 @@ func (s *server) getSettings(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) putSettings(w http.ResponseWriter, r *http.Request) {
-	var in adminSettings
-	if json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<16)).Decode(&in) != nil {
+	// Decode before taking the cache lock: a slow client cannot block uploads.
+	var body json.RawMessage
+	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<16))
+	if decoder.Decode(&body) != nil || decoder.Decode(new(any)) != io.EOF || len(body) == 0 || body[0] != '{' {
+		writeError(w, http.StatusBadRequest, "Bad request.")
+		return
+	}
+	s.settingsMu.Lock()
+	defer s.settingsMu.Unlock()
+	// Overlay legacy panel payloads onto current settings so omitted fields are
+	// preserved, including explicit false booleans and empty separators.
+	current, err := s.Store.ServerSettings(r.Context())
+	if err != nil {
+		s.adminFailed(w, "read settings", err)
+		return
+	}
+	in := adminSettings{ServerSettings: current}
+	if json.Unmarshal(body, &in) != nil {
 		writeError(w, http.StatusBadRequest, "Bad request.")
 		return
 	}
@@ -202,13 +219,14 @@ func (s *server) putSettings(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "Link base URL must be an http or https URL with a host and no path, query or fragment.")
 		return
 	}
-	if in.MaxUploadBytes < 1 {
-		writeError(w, http.StatusBadRequest, "Maximum upload bytes must be at least 1.")
+	if msg := validateServerSettings(in.ServerSettings); msg != "" {
+		writeError(w, http.StatusBadRequest, msg)
 		return
 	}
-	if err := s.Store.SetAdminSettings(r.Context(), in.LinkBaseURL, strconv.FormatInt(in.MaxUploadBytes, 10)); err != nil {
+	if err := s.Store.SetAdminSettings(r.Context(), in.LinkBaseURL, in.ServerSettings); err != nil {
 		s.adminFailed(w, "put settings", err)
 		return
 	}
+	s.settingsCache = nil
 	w.WriteHeader(http.StatusNoContent)
 }

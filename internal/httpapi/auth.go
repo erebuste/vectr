@@ -281,17 +281,18 @@ func (s *server) logout(w http.ResponseWriter, r *http.Request) {
 func (s *server) me(w http.ResponseWriter, r *http.Request) {
 	u := userFrom(r)
 	base, err := s.Store.Setting(r.Context(), "link_base_url")
-	var limit int64
-	if err == nil {
-		limit, err = s.maxUploadBytes(r.Context())
-	}
 	if err != nil {
 		s.Logger.Printf("me: %v", err)
 		writeError(w, http.StatusInternalServerError, "Something went wrong.")
 		return
 	}
+	settings := s.settings(r.Context())
+	if settings.MaxUploadBytes < 1 {
+		writeError(w, http.StatusInternalServerError, "Something went wrong.")
+		return
+	}
 	writeJSON(w, http.StatusOK, map[string]any{"id": u.ID, "username": u.Username, "role": u.Role,
-		"linkBaseUrl": base, "maxUploadBytes": limit, "chunkBytes": s.Config.ChunkBytes})
+		"linkBaseUrl": base, "maxUploadBytes": settings.MaxUploadBytes, "chunkBytes": s.Config.ChunkBytes})
 }
 
 // regenerateToken replaces the user's upload token; the old one stops working at once.

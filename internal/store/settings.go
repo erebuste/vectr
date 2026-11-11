@@ -26,17 +26,18 @@ func (s *Store) SetSetting(ctx context.Context, key, value string) error {
 }
 
 // SetAdminSettings commits the public settings together; secret is never changed here.
-func (s *Store) SetAdminSettings(ctx context.Context, base, limit string) error {
+func (s *Store) SetAdminSettings(ctx context.Context, base string, settings ServerSettings) error {
 	tx, err := s.Pool.Begin(ctx)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback(ctx)
-	for _, kv := range [][2]string{{"link_base_url", base}, {"max_upload_bytes", limit}} {
-		if _, err := tx.Exec(ctx, `INSERT INTO settings (key, value) VALUES ($1, $2)
-			ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value`, kv[0], kv[1]); err != nil {
-			return err
-		}
+	if _, err := tx.Exec(ctx, `INSERT INTO settings (key, value) VALUES ('link_base_url', $1)
+		ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value`, base); err != nil {
+		return err
+	}
+	if err := setServerSettings(ctx, tx, settings); err != nil {
+		return err
 	}
 	return tx.Commit(ctx)
 }

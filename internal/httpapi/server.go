@@ -7,6 +7,7 @@ import (
 	"log"
 	"net/http"
 	"os"
+	"sync"
 	"time"
 
 	"github.com/tagged/vectr/internal/config"
@@ -34,6 +35,8 @@ type server struct {
 	unlockThrottle   *Throttle  // password-protected files
 	registerThrottle *Throttle  // invite codes, keyed by client IP
 	completing       keyedMutex // serializes completes per split upload id
+	settingsMu       sync.Mutex
+	settingsCache    *store.ServerSettings
 }
 
 func New(d Deps) http.Handler {

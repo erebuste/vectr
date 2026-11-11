@@ -39,9 +39,10 @@ func (s *server) startUpload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx := r.Context()
-	limit, err := s.maxUploadBytes(ctx)
-	if err != nil {
-		s.saveFailed(w, "read max_upload_bytes", err)
+	settings := s.settings(ctx)
+	limit := settings.MaxUploadBytes
+	if limit < 1 {
+		writeError(w, http.StatusInternalServerError, "Something went wrong.")
 		return
 	}
 	if in.Size > limit {
@@ -52,6 +53,7 @@ func (s *server) startUpload(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "This file needs too many pieces. Ask the admin to raise VECTR_CHUNK_BYTES.")
 		return
 	}
+	var err error
 	if opts.Password != "" { // hash now: the plain password never reaches the database
 		if opts.PasswordHash, err = HashPassword(opts.Password); err != nil {
 			s.saveFailed(w, "hash password", err)
