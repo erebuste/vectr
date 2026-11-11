@@ -140,6 +140,10 @@ Zipline version is running; the Nginx Proxy Manager request-size limit).
 Implementation plan written 2026-11-10: `docs/superpowers/plans/2026-11-10-vectr.md` (15 tasks).
 Awaiting the owner's review and choice of how to carry it out. Nothing has been built.
 Owner's answer 2026-11-10: Zipline is v4.3.2 ("fairly old"). The proxy size limit is still unknown.
+Built 2026-11-11 on branch build/v1 (subagent-driven; Claude for upload/links/auth/import/deploy, Codex
+for thumbnails/files API/admin/stats, Grok for the text viewer and the panel). All 15 tasks reviewed,
+final whole-branch review fixes applied; Go and web suites pass. Not merged; the real Zipline cutover
+has not been run.
 
 ## Still to cover (all covered as of 2026-11-10; kept for the record)
 
