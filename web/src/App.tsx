@@ -1,27 +1,19 @@
 import { useEffect, useState } from "react"
 import { BrowserRouter, Navigate, Route, Routes, useOutletContext } from "react-router"
 import { Layout } from "@/components/Layout"
-import { Card, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
 import { api, type Session } from "@/lib/api"
+import { Admin } from "@/pages/Admin"
 import { Files } from "@/pages/Files"
 import { Login } from "@/pages/Login"
 import { Register } from "@/pages/Register"
-
-function Placeholder({ title }: { title: string }) {
-  return (
-    <Card>
-      <CardHeader>
-        <CardTitle>{title}</CardTitle>
-        <CardDescription>This page is not built yet.</CardDescription>
-      </CardHeader>
-    </Card>
-  )
-}
+import { Settings } from "@/pages/Settings"
+import { Stats } from "@/pages/Stats"
+import { Upload } from "@/pages/Upload"
 
 function AdminPage() {
   const session = useOutletContext<Session>()
   if (session.role !== "admin") return <Navigate to="/files" replace />
-  return <Placeholder title="Admin" />
+  return <Admin session={session} />
 }
 
 function RequireAuth() {
@@ -59,9 +51,9 @@ export default function App() {
         <Route element={<RequireAuth />}>
           <Route index element={<Navigate to="/files" replace />} />
           <Route path="/files" element={<Files />} />
-          <Route path="/upload" element={<Placeholder title="Upload" />} />
-          <Route path="/stats" element={<Placeholder title="Stats" />} />
-          <Route path="/settings" element={<Placeholder title="Settings" />} />
+          <Route path="/upload" element={<Upload />} />
+          <Route path="/stats" element={<Stats />} />
+          <Route path="/settings" element={<Settings />} />
           <Route path="/admin" element={<AdminPage />} />
         </Route>
         <Route path="*" element={<Navigate to="/files" replace />} />
