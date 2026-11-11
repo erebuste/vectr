@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"log"
 	"net/http"
+	"os"
 	"time"
 
 	"github.com/tagged/vectr/internal/config"
@@ -18,7 +19,9 @@ type Deps struct {
 	Storage *storage.Storage
 	Config  config.Config
 	Now     func() time.Time
-	Logger  *log.Logger // nil: log.Default()
+	Logger  *log.Logger                         // nil: log.Default()
+	NewName func() string                       // nil: 8 random characters from [A-Za-z0-9]
+	Rename  func(oldPath, newPath string) error // nil: os.Rename
 }
 
 type server struct {
@@ -33,6 +36,12 @@ func New(d Deps) http.Handler {
 	if d.Logger == nil {
 		d.Logger = log.Default()
 	}
+	if d.NewName == nil {
+		d.NewName = randomName
+	}
+	if d.Rename == nil {
+		d.Rename = os.Rename
+	}
 	s := &server{Deps: d, throttle: NewThrottle(d.Now)}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", s.healthz)
@@ -40,6 +49,8 @@ func New(d Deps) http.Handler {
 	mux.HandleFunc("POST /api/logout", s.requireUser(s.logout))
 	mux.HandleFunc("GET /api/me", s.requireUser(s.me))
 	mux.HandleFunc("POST /api/me/password", s.requireUser(s.changePassword))
+	mux.HandleFunc("POST /api/me/token", s.requireUser(s.regenerateToken))
+	mux.HandleFunc("POST /api/upload", s.requireUploader(s.upload))
 	return mux
 }
 

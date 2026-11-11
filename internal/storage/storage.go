@@ -3,7 +3,10 @@
 package storage
 
 import (
+	"errors"
 	"fmt"
+	"io"
+	"math"
 	"os"
 	"path/filepath"
 )
@@ -42,6 +45,40 @@ func (s *Storage) Check() error {
 		return fmt.Errorf("data folder is not writable: %w", err)
 	}
 	return nil
+}
+
+var ErrTooBig = errors.New("file is larger than the limit")
+
+// SaveTemp streams r into a new file in TmpDir and syncs it. More than limit bytes gives
+// ErrTooBig. On any error the temp file is removed.
+func (s *Storage) SaveTemp(r io.Reader, limit int64) (path string, n int64, err error) {
+	f, err := os.CreateTemp(s.TmpDir(), "upload-*")
+	if err != nil {
+		return "", 0, err
+	}
+	defer func() {
+		if err != nil {
+			f.Close()
+			os.Remove(f.Name())
+		}
+	}()
+	if limit < math.MaxInt64 { // limit+1 would overflow
+		r = io.LimitReader(r, limit+1)
+	}
+	n, err = io.Copy(f, r)
+	if err != nil {
+		return "", 0, err
+	}
+	if n > limit {
+		return "", 0, ErrTooBig
+	}
+	if err = f.Sync(); err != nil {
+		return "", 0, err
+	}
+	if err = f.Close(); err != nil {
+		return "", 0, err
+	}
+	return f.Name(), n, nil
 }
 
 func (s *Storage) FilePath(name string) string  { return filepath.Join(s.Dir, "files", name) }

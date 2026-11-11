@@ -7,6 +7,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"mime/multipart"
 	"net/http"
 	"net/http/cookiejar"
 	"net/http/httptest"
@@ -30,6 +31,8 @@ type Env struct {
 	Store   *store.Store
 	Storage *storage.Storage
 	Clock   *Clock
+	// AdminToken is the upload token of the admin user (admin / admin-password).
+	AdminToken string
 }
 
 // Clock is a settable time source for Deps.Now.
@@ -64,6 +67,9 @@ func New(t *testing.T, opts ...func(*httpapi.Deps)) *Env {
 	if err := db.Migrate(ctx, pool); err != nil {
 		t.Fatal(err)
 	}
+	if err := store.New(pool).SeedSettings(ctx); err != nil {
+		t.Fatal(err)
+	}
 
 	st, err := storage.Open(t.TempDir())
 	if err != nil {
@@ -83,12 +89,72 @@ func New(t *testing.T, opts ...func(*httpapi.Deps)) *Env {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := deps.Store.CreateUser(ctx, "admin", hash, "admin"); err != nil {
+	admin, err := deps.Store.CreateUser(ctx, "admin", hash, "admin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	token, err := deps.Store.SetUploadToken(ctx, admin.ID)
+	if err != nil {
 		t.Fatal(err)
 	}
 	srv := httptest.NewTLSServer(httpapi.New(deps))
 	t.Cleanup(srv.Close) // registered last, so it runs before the pool and database go away
-	return &Env{URL: srv.URL, Client: srv.Client(), Store: deps.Store, Storage: deps.Storage, Clock: clock}
+	return &Env{URL: srv.URL, Client: srv.Client(), Store: deps.Store, Storage: deps.Storage, Clock: clock,
+		AdminToken: token}
+}
+
+// NewUser creates a user with password "<username>-password" and returns their upload token.
+func (e *Env) NewUser(t *testing.T, username string) string {
+	t.Helper()
+	ctx := context.Background()
+	hash, err := httpapi.HashPassword(username + "-password")
+	if err != nil {
+		t.Fatal(err)
+	}
+	u, err := e.Store.CreateUser(ctx, username, hash, "user")
+	if err != nil {
+		t.Fatal(err)
+	}
+	token, err := e.Store.SetUploadToken(ctx, u.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return token
+}
+
+// Upload posts body as multipart field "file" named filename to /api/upload, the way ShareX
+// does: Authorization is the bare token (omitted when token is ""), headers are added as given.
+func (e *Env) Upload(t *testing.T, token, filename string, body []byte, headers map[string]string) (int, map[string]any) {
+	t.Helper()
+	var buf bytes.Buffer
+	mw := multipart.NewWriter(&buf)
+	w, err := mw.CreateFormFile("file", filename)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w.Write(body)
+	mw.Close()
+	req, err := http.NewRequest(http.MethodPost, e.URL+"/api/upload", &buf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Content-Type", mw.FormDataContentType())
+	if token != "" {
+		req.Header.Set("Authorization", token)
+	}
+	for k, v := range headers {
+		req.Header.Set(k, v)
+	}
+	res, err := e.Client.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer res.Body.Close()
+	var reply map[string]any
+	if err := json.NewDecoder(res.Body).Decode(&reply); err != nil {
+		t.Fatalf("upload reply (status %d): %v", res.StatusCode, err)
+	}
+	return res.StatusCode, reply
 }
 
 // NewDatabase creates an empty database vectr_test_<random>, dropped at cleanup, and returns its URL.

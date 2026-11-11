@@ -73,6 +73,34 @@ func (s *server) requireUser(next http.HandlerFunc) http.HandlerFunc {
 	}
 }
 
+// requireUploader admits an upload token (Authorization: <token>, exempt from X-Requested-With
+// per R2) or, when no Authorization header is sent, a session as requireUser does. A present
+// Authorization header is the only credential considered.
+func (s *server) requireUploader(next http.HandlerFunc) http.HandlerFunc {
+	session := s.requireUser(next)
+	return func(w http.ResponseWriter, r *http.Request) {
+		if _, ok := r.Header["Authorization"]; !ok {
+			if _, err := r.Cookie(sessionCookie); err == nil {
+				session(w, r)
+				return
+			}
+			writeError(w, http.StatusUnauthorized, "Upload token is missing or wrong.")
+			return
+		}
+		u, err := s.Store.UserByUploadToken(r.Context(), r.Header.Get("Authorization"))
+		if errors.Is(err, store.ErrNotFound) {
+			writeError(w, http.StatusUnauthorized, "Upload token is missing or wrong.")
+			return
+		}
+		if err != nil {
+			s.Logger.Printf("upload token lookup: %v", err)
+			writeError(w, http.StatusInternalServerError, "Something went wrong.")
+			return
+		}
+		next(w, r.WithContext(context.WithValue(r.Context(), ctxKey{}, u)))
+	}
+}
+
 func (s *server) requireAdmin(next http.HandlerFunc) http.HandlerFunc {
 	return s.requireUser(func(w http.ResponseWriter, r *http.Request) {
 		if userFrom(r).Role != "admin" {
@@ -189,11 +217,31 @@ func (s *server) logout(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
-// me: linkBaseUrl, maxUploadBytes and chunkBytes are filled in by Task 3.
 func (s *server) me(w http.ResponseWriter, r *http.Request) {
 	u := userFrom(r)
+	base, err := s.Store.Setting(r.Context(), "link_base_url")
+	var limit int64
+	if err == nil {
+		limit, err = s.maxUploadBytes(r.Context())
+	}
+	if err != nil {
+		s.Logger.Printf("me: %v", err)
+		writeError(w, http.StatusInternalServerError, "Something went wrong.")
+		return
+	}
 	writeJSON(w, http.StatusOK, map[string]any{"id": u.ID, "username": u.Username, "role": u.Role,
-		"linkBaseUrl": "", "maxUploadBytes": 0, "chunkBytes": 0})
+		"linkBaseUrl": base, "maxUploadBytes": limit, "chunkBytes": s.Config.ChunkBytes})
+}
+
+// regenerateToken replaces the user's upload token; the old one stops working at once.
+func (s *server) regenerateToken(w http.ResponseWriter, r *http.Request) {
+	token, err := s.Store.SetUploadToken(r.Context(), userFrom(r).ID)
+	if err != nil {
+		s.Logger.Printf("set upload token: %v", err)
+		writeError(w, http.StatusInternalServerError, "Something went wrong.")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"token": token})
 }
 
 func (s *server) changePassword(w http.ResponseWriter, r *http.Request) {

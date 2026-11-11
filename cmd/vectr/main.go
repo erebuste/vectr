@@ -56,6 +56,9 @@ func serve() error {
 		return err
 	}
 	users := store.New(pool)
+	if err := users.SeedSettings(ctx); err != nil {
+		return err
+	}
 	if err := ensureAdmin(ctx, users); err != nil {
 		return err
 	}
