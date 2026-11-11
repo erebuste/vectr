@@ -68,9 +68,11 @@ func parseOptions(h http.Header) (o UploadOptions, msg string) {
 	return o, ""
 }
 
-// parseExpires is a positive Go duration, or one with a "d" (days) suffix such as "7d".
+var daysRe = regexp.MustCompile(`^\d+(\.\d+)?d$`)
+
+// parseExpires is a positive Go duration, or a whole value in days such as "7d" or "1.5d".
 func parseExpires(v string) (time.Duration, bool) {
-	days := strings.HasSuffix(v, "d")
+	days := daysRe.MatchString(v)
 	if days {
 		v = strings.TrimSuffix(v, "d") + "h"
 	}

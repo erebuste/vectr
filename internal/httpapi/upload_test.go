@@ -6,6 +6,7 @@ import (
 	"errors"
 	"mime/multipart"
 	"net/http"
+	"net/url"
 	"os"
 	"regexp"
 	"strings"
@@ -169,6 +170,30 @@ func TestUploadWithSession(t *testing.T) {
 	wantRefusal(t, status, reply, 401, "Upload token is missing or wrong.")
 }
 
+func TestUploadBadSessionGetsUploadRefusal(t *testing.T) {
+	env := testutil.New(t)
+	refused := func(name string, c *http.Client) {
+		t.Helper()
+		status, reply := sessionUpload(t, env, c, map[string]string{"X-Requested-With": "vectr"})
+		if status != 401 || reply["error"] != "Upload token is missing or wrong." {
+			t.Errorf("%s: got %d %v", name, status, reply)
+		}
+	}
+	refused("no credentials", env.Client)
+
+	fake := &http.Client{Transport: env.Client.Transport, Jar: env.Login(t, "admin", "admin-password").Jar}
+	u, _ := url.Parse(env.URL)
+	fake.Jar.SetCookies(u, []*http.Cookie{{Name: "vectr_session", Value: "fabricated"}})
+	refused("invalid cookie", fake)
+
+	expired := env.Login(t, "admin", "admin-password")
+	env.Clock.Advance(31 * 24 * time.Hour) // session TTL is 30 days
+	refused("expired cookie", expired)
+	if countFiles(t, env) != 0 {
+		t.Fatal("a row was written")
+	}
+}
+
 func TestUploadWithSessionNeedsXHR(t *testing.T) {
 	env := testutil.New(t)
 	c := env.Login(t, "admin", "admin-password")
@@ -222,11 +247,15 @@ func TestUploadExpiresInDays(t *testing.T) {
 	if f.ExpiresAt == nil || !f.ExpiresAt.Equal(env.Clock.Now().Add(168*time.Hour)) {
 		t.Fatalf("expires_at %v", f.ExpiresAt)
 	}
+	_, reply = env.Upload(t, env.AdminToken, "shot.png", pngBytes, map[string]string{"X-Vectr-Expires": "1.5d"})
+	if f := fileRow(t, env, nameOf(t, reply)); f.ExpiresAt == nil || !f.ExpiresAt.Equal(env.Clock.Now().Add(36*time.Hour)) {
+		t.Fatalf("1.5d: expires_at %v", f.ExpiresAt)
+	}
 }
 
 func TestUploadBadOption(t *testing.T) {
 	env := testutil.New(t)
-	for _, v := range []string{"soon", "0", "-1h", "d", "1e9999d"} {
+	for _, v := range []string{"soon", "0", "-1h", "d", "1e9999d", "1h1d", "0d", "-1d", ".5d"} {
 		status, reply := env.Upload(t, env.AdminToken, "shot.png", pngBytes, map[string]string{"X-Vectr-Expires": v})
 		wantRefusal(t, status, reply, 400, "X-Vectr-Expires is not a valid duration.")
 	}

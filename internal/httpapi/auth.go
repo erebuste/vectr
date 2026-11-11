@@ -49,15 +49,20 @@ func writeError(w http.ResponseWriter, status int, msg string) {
 // requireUser admits a signed-in user (session cookie). Cookie requests other than GET/HEAD
 // must carry X-Requested-With: vectr (ruling R2).
 func (s *server) requireUser(next http.HandlerFunc) http.HandlerFunc {
+	return s.requireSession(next, "Sign in first.")
+}
+
+// requireSession is requireUser with denied as the 401 text.
+func (s *server) requireSession(next http.HandlerFunc, denied string) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		c, err := r.Cookie(sessionCookie)
 		if err != nil {
-			writeError(w, http.StatusUnauthorized, "Sign in first.")
+			writeError(w, http.StatusUnauthorized, denied)
 			return
 		}
 		u, err := s.Store.UserBySession(r.Context(), c.Value, s.Now())
 		if errors.Is(err, store.ErrNotFound) {
-			writeError(w, http.StatusUnauthorized, "Sign in first.")
+			writeError(w, http.StatusUnauthorized, denied)
 			return
 		}
 		if err != nil {
@@ -77,14 +82,10 @@ func (s *server) requireUser(next http.HandlerFunc) http.HandlerFunc {
 // per R2) or, when no Authorization header is sent, a session as requireUser does. A present
 // Authorization header is the only credential considered.
 func (s *server) requireUploader(next http.HandlerFunc) http.HandlerFunc {
-	session := s.requireUser(next)
+	session := s.requireSession(next, "Upload token is missing or wrong.")
 	return func(w http.ResponseWriter, r *http.Request) {
 		if _, ok := r.Header["Authorization"]; !ok {
-			if _, err := r.Cookie(sessionCookie); err == nil {
-				session(w, r)
-				return
-			}
-			writeError(w, http.StatusUnauthorized, "Upload token is missing or wrong.")
+			session(w, r)
 			return
 		}
 		u, err := s.Store.UserByUploadToken(r.Context(), r.Header.Get("Authorization"))
