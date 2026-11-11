@@ -1,0 +1,53 @@
+// Package httpapi holds the HTTP routes.
+package httpapi
+
+import (
+	"encoding/json"
+	"log"
+	"net/http"
+	"time"
+
+	"github.com/tagged/vectr/internal/config"
+	"github.com/tagged/vectr/internal/storage"
+	"github.com/tagged/vectr/internal/store"
+)
+
+// Deps is everything the handlers need. Later optional fields: nil means the default.
+type Deps struct {
+	Store   *store.Store
+	Storage *storage.Storage
+	Config  config.Config
+	Now     func() time.Time
+}
+
+type server struct{ Deps }
+
+func New(d Deps) http.Handler {
+	if d.Now == nil {
+		d.Now = time.Now
+	}
+	s := &server{d}
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /healthz", s.healthz)
+	return mux
+}
+
+// healthz covers the database and the data folder (spec §13).
+func (s *server) healthz(w http.ResponseWriter, r *http.Request) {
+	err := s.Store.Pool.Ping(r.Context())
+	if err == nil {
+		err = s.Storage.Check()
+	}
+	if err != nil {
+		log.Printf("healthz: %v", err)
+		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+func writeJSON(w http.ResponseWriter, status int, v any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	json.NewEncoder(w).Encode(v)
+}

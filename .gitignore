@@ -1,6 +1,11 @@
 .superpowers/
 .remember/
 node_modules/
-web/dist/
 /vectr
 *.exe
+data/
+pgdata/
+web/node_modules/
+web/dist/*
+!web/dist/.gitkeep
+.env
