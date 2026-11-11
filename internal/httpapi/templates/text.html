@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>{{.Title}}</title>
+<style nonce="{{.Nonce}}">
+{{.CSS}}
+body { margin: 0; background: #0d1117; color: #e6edf3; font: 15px/1.5 ui-sans-serif, system-ui, sans-serif; }
+header { display: flex; align-items: center; gap: 12px; padding: 12px 16px; border-bottom: 1px solid #30363d; }
+h1 { margin: 0; flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 14px; font-weight: 600; }
+a, button { color: inherit; background: #21262d; border: 1px solid #30363d; border-radius: 6px; padding: 6px 10px; font: inherit; text-decoration: none; cursor: pointer; }
+a:focus, button:focus { outline: 2px solid #58a6ff; outline-offset: 1px; }
+#src { overflow: auto; }
+#src pre { margin: 0; }
+.ln { user-select: none; }
+</style>
+</head>
+<body>
+<header>
+  <h1>{{.Title}}</h1>
+  <button type="button" id="copy">Copy</button>
+  <a href="{{.RawURL}}">Raw</a>
+  <a href="{{.DownloadURL}}">Download</a>
+</header>
+<div id="src">
+{{if .Plain}}<pre class="chroma"><code>{{range .Lines}}<span class="line"><span class="ln">{{.N}}</span><span class="cl">{{.Text}}</span></span>{{end}}</code></pre>{{else}}{{.Code}}{{end}}
+</div>
+<script nonce="{{.Nonce}}">
+document.getElementById("copy").addEventListener("click", function () {
+  var lines = document.querySelectorAll("#src .cl");
+  var text = "";
+  for (var i = 0; i < lines.length; i++) text += lines[i].textContent;
+  if (navigator.clipboard && navigator.clipboard.writeText) {
+    navigator.clipboard.writeText(text);
+    return;
+  }
+  var area = document.createElement("textarea");
+  area.value = text;
+  document.body.appendChild(area);
+  area.select();
+  document.execCommand("copy");
+  document.body.removeChild(area);
+});
+</script>
+</body>
+</html>

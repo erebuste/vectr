@@ -54,6 +54,7 @@ func New(d Deps) http.Handler {
 	mux.HandleFunc("POST /api/upload", s.requireUploader(s.upload))
 	mux.HandleFunc("GET /i/{name}", s.serveFile) // GET also matches HEAD
 	mux.HandleFunc("POST /i/{name}", s.unlockFile)
+	mux.HandleFunc("GET /raw/{name}", s.serveRaw)
 	return mux
 }
 

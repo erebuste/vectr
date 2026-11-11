@@ -45,45 +45,113 @@ func (s *server) liveFile(w http.ResponseWriter, r *http.Request) (store.File, b
 	return f, true
 }
 
-// serveFile handles GET and HEAD /i/{name}: the raw file, or the password page.
+// serveFile handles GET and HEAD /i/{name}: the raw file, the text viewer, or the password page.
 func (s *server) serveFile(w http.ResponseWriter, r *http.Request) {
 	f, ok := s.liveFile(w, r)
 	if !ok {
 		return
 	}
-	if f.PasswordHash != nil && !s.unlocked(r, f.Name) {
-		s.renderPassword(w, http.StatusOK, "")
+	if f.Kind == "text" && acceptsHTML(r) {
+		s.serveText(w, r, f)
 		return
+	}
+	s.serveBytes(w, r, f, false)
+}
+
+// openCounted applies the password check and the view count, then opens the file.
+// On failure it has written the response (and closed nothing it returns).
+func (s *server) openCounted(w http.ResponseWriter, r *http.Request, f store.File) (*os.File, bool) {
+	if f.PasswordHash != nil && !s.unlocked(r, f.Name) {
+		action := ""
+		if strings.HasPrefix(r.URL.Path, "/raw/") { // the form posts to /i/, where the unlock cookie is scoped
+			action = "/i/" + url.PathEscape(f.Name)
+		}
+		s.renderPassword(w, http.StatusOK, "", action)
+		return nil, false
 	}
 	fh, err := os.Open(s.Storage.FilePath(f.Name))
 	if err != nil {
 		s.Logger.Printf("serve %s: %v", f.Name, err)
 		notFound(w)
-		return
+		return nil, false
 	}
-	defer fh.Close()
 	if r.Method == http.MethodGet && !continuesRange(r.Header.Values("Range")) {
 		counted, err := s.Store.CountView(r.Context(), f.ID)
 		if err != nil {
+			fh.Close()
 			s.Logger.Printf("count view %s: %v", f.Name, err)
 			plain(w, http.StatusInternalServerError, "Something went wrong.")
-			return
+			return nil, false
 		}
 		if !counted { // the last view went to someone else; the janitor removes it later
+			fh.Close()
 			notFound(w)
-			return
+			return nil, false
 		}
 	}
+	return fh, true
+}
+
+// serveBytes sends the file itself. Text is always text/plain. download adds Content-Disposition.
+func (s *server) serveBytes(w http.ResponseWriter, r *http.Request, f store.File, download bool) {
+	fh, ok := s.openCounted(w, r, f)
+	if !ok {
+		return
+	}
+	defer fh.Close()
 	h := w.Header()
-	h.Set("Content-Type", f.Mime)
+	if f.Kind == "text" {
+		h.Set("Content-Type", "text/plain; charset=utf-8")
+		if !strings.HasPrefix(r.URL.Path, "/raw/") { // /i/ also serves the HTML viewer for this URL
+			h.Set("Vary", "Accept")
+		}
+	} else {
+		h.Set("Content-Type", f.Mime)
+	}
 	h.Set("X-Content-Type-Options", "nosniff")
 	h.Set("Content-Security-Policy", "sandbox")
+	setFileCache(h, f)
+	if download {
+		h.Set("Content-Disposition", fmt.Sprintf("attachment; filename=%q", f.Name))
+	}
+	s.mirrorRawCookie(w, r, f)
+	http.ServeContent(w, r, "", f.CreatedAt, fh)
+}
+
+func setFileCache(h http.Header, f store.File) {
 	if f.ExpiresAt == nil && f.MaxViews == nil && f.PasswordHash == nil {
 		h.Set("Cache-Control", "public, max-age=31536000, immutable")
 	} else {
 		h.Set("Cache-Control", "no-store")
 	}
-	http.ServeContent(w, r, "", f.CreatedAt, fh)
+}
+
+// mirrorRawCookie copies a valid unlock cookie onto /raw/<name>. The original cookie's Path
+// is /i/<name> (Task 4), so a browser that just opened the viewer would otherwise not send it.
+func (s *server) mirrorRawCookie(w http.ResponseWriter, r *http.Request, f store.File) {
+	if f.PasswordHash == nil {
+		return
+	}
+	c, err := r.Cookie("vu_" + f.Name)
+	if err != nil {
+		return
+	}
+	expiry, _, ok := strings.Cut(c.Value, ".")
+	if !ok || !digits(expiry) {
+		return
+	}
+	exp, err := strconv.ParseInt(expiry, 10, 64)
+	if err != nil {
+		return
+	}
+	maxAge := int(exp - s.Now().Unix())
+	if maxAge < 1 {
+		return
+	}
+	http.SetCookie(w, &http.Cookie{
+		Name: c.Name, Value: c.Value, Path: "/raw/" + url.PathEscape(f.Name),
+		MaxAge: maxAge, HttpOnly: true, Secure: true, SameSite: http.SameSiteLaxMode,
+	})
 }
 
 // continuesRange reports whether a GET is a later piece of a fetch and so not a view: exactly one
@@ -133,14 +201,14 @@ func (s *server) unlockFile(w http.ResponseWriter, r *http.Request) {
 	wait, ok := s.unlockThrottle.Begin(key)
 	if !ok {
 		s.renderPassword(w, http.StatusTooManyRequests,
-			fmt.Sprintf("Too many attempts. Try again in %d minutes.", int((wait+time.Minute-1)/time.Minute)))
+			fmt.Sprintf("Too many attempts. Try again in %d minutes.", int((wait+time.Minute-1)/time.Minute)), "")
 		return
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, 1<<16)
 	success := CheckPassword(r.PostFormValue("password"), *f.PasswordHash)
 	s.unlockThrottle.Done(key, success)
 	if !success {
-		s.renderPassword(w, http.StatusUnauthorized, "Wrong password.")
+		s.renderPassword(w, http.StatusUnauthorized, "Wrong password.", "")
 		return
 	}
 	expiry := strconv.FormatInt(s.Now().Add(unlockTTL).Unix(), 10)
@@ -192,14 +260,14 @@ func (s *server) unlocked(r *http.Request, name string) bool {
 	return hmac.Equal(got, want)
 }
 
-func (s *server) renderPassword(w http.ResponseWriter, status int, msg string) {
+func (s *server) renderPassword(w http.ResponseWriter, status int, msg, action string) {
 	h := w.Header()
 	h.Set("Content-Type", "text/html; charset=utf-8")
 	h.Set("Cache-Control", "no-store")
 	h.Set("X-Content-Type-Options", "nosniff")
 	h.Set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'")
 	w.WriteHeader(status)
-	if err := passwordPage.Execute(w, struct{ Error string }{msg}); err != nil {
+	if err := passwordPage.Execute(w, struct{ Error, Action string }{msg, action}); err != nil {
 		s.Logger.Printf("password page: %v", err)
 	}
 }
