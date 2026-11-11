@@ -53,8 +53,3 @@ func (s *Store) CountUsers(ctx context.Context) (int, error) {
 	err := s.Pool.QueryRow(ctx, "SELECT count(*) FROM users").Scan(&n)
 	return n, err
 }
-
-func (s *Store) SetPasswordHash(ctx context.Context, id int64, hash string) error {
-	_, err := s.Pool.Exec(ctx, "UPDATE users SET password_hash = $2 WHERE id = $1", id, hash)
-	return err
-}

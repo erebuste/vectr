@@ -39,8 +39,19 @@ func (s *Store) DeleteSession(ctx context.Context, token string) error {
 	return err
 }
 
-// DeleteOtherSessions signs the user out everywhere except the session keepToken.
-func (s *Store) DeleteOtherSessions(ctx context.Context, userID int64, keepToken string) error {
-	_, err := s.Pool.Exec(ctx, "DELETE FROM sessions WHERE user_id = $1 AND token_hash <> $2", userID, hashToken(keepToken))
-	return err
+// ChangePassword sets the password hash and signs the user out of every session except
+// keepToken, in one transaction.
+func (s *Store) ChangePassword(ctx context.Context, userID int64, hash, keepToken string) error {
+	tx, err := s.Pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+	if _, err := tx.Exec(ctx, "UPDATE users SET password_hash = $2 WHERE id = $1", userID, hash); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(ctx, "DELETE FROM sessions WHERE user_id = $1 AND token_hash <> $2", userID, hashToken(keepToken)); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
 }

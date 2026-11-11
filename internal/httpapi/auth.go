@@ -213,11 +213,8 @@ func (s *server) changePassword(w http.ResponseWriter, r *http.Request) {
 	}
 	hash, err := HashPassword(in.New)
 	if err == nil {
-		err = s.Store.SetPasswordHash(r.Context(), u.ID, hash)
-	}
-	if err == nil {
-		c, _ := r.Cookie(sessionCookie)
-		err = s.Store.DeleteOtherSessions(r.Context(), u.ID, c.Value)
+		c, _ := r.Cookie(sessionCookie) // requireUser guarantees it
+		err = s.Store.ChangePassword(r.Context(), u.ID, hash, c.Value)
 	}
 	if err != nil {
 		s.Logger.Printf("change password: %v", err)

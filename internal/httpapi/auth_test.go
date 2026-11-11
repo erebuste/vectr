@@ -320,3 +320,21 @@ func TestChangePasswordEndsOtherSessions(t *testing.T) {
 		t.Fatal("other session should be gone")
 	}
 }
+
+func TestChangePasswordRollsBackWhenSessionDeleteFails(t *testing.T) {
+	env := testutil.New(t, func(d *httpapi.Deps) { d.Logger = log.New(io.Discard, "", 0) })
+	a := env.Login(t, "admin", "admin-password")
+	env.Login(t, "admin", "admin-password") // a second session, so the DELETE has a row to hit
+	_, err := env.Store.Pool.Exec(context.Background(), `
+		CREATE FUNCTION refuse() RETURNS trigger AS $$ BEGIN RAISE EXCEPTION 'no'; END $$ LANGUAGE plpgsql;
+		CREATE TRIGGER no_delete BEFORE DELETE ON sessions FOR EACH ROW EXECUTE FUNCTION refuse();`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res := postJSON(t, a, env.URL+"/api/me/password", `{"current":"admin-password","new":"brand-new-pass"}`); res.StatusCode != 500 {
+		t.Fatalf("change: %d", res.StatusCode)
+	}
+	if res := postJSON(t, env.Client, env.URL+"/api/login", `{"username":"admin","password":"admin-password"}`); res.StatusCode != 200 {
+		t.Fatalf("old password should still work: %d", res.StatusCode)
+	}
+}
