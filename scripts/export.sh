@@ -68,11 +68,14 @@ if [ "$ln_status" -eq 0 ] && [ -f "$out" ] && [ ! -L "$out" ] && [ "$out" -ef "$
 	tmp=""
 	echo "Wrote $out"
 else
+	kept="$tmp"
+	tmp="" # keep the archive first: nothing below may make the EXIT trap delete it
+	echo "Could not publish $out (it appeared meanwhile, or hard links are not available here). The archive is kept as $kept" >&2
 	if [ -d "$out" ]; then # ln put a link inside a directory that appeared: take it back out
-		stray="$out/$(basename -- "$tmp")"
-		if [ "$stray" -ef "$tmp" ]; then rm -f -- "$stray"; fi
+		stray="$out/$(basename -- "$kept")"
+		if [ "$stray" -ef "$kept" ]; then
+			rm -f -- "$stray" || echo "could not remove the extra link $stray; delete it by hand" >&2
+		fi
 	fi
-	echo "Could not publish $out (it appeared meanwhile, or hard links are not available here). The archive is kept as $tmp" >&2
-	tmp="" # keep it
 	exit 1
 fi
