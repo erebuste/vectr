@@ -19,7 +19,7 @@ services:
     build:
       context: scripts # the image needs no repo files; keep the build context tiny
       dockerfile_inline: |
-        FROM golang:1.26
+        FROM golang:1.27
         RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg && rm -rf /var/lib/apt/lists/*
     working_dir: /src
     volumes:

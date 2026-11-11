@@ -2,11 +2,13 @@ package httpapi_test
 
 import (
 	"io"
+	"log"
 	"net/http"
 	"os"
 	"strings"
 	"testing"
 
+	"github.com/tagged/vectr/internal/httpapi"
 	"github.com/tagged/vectr/internal/testutil"
 )
 
@@ -23,7 +25,7 @@ func TestHealthz(t *testing.T) {
 }
 
 func TestHealthzFailsWhenDataDirGone(t *testing.T) {
-	env := testutil.New(t)
+	env := testutil.New(t, func(d *httpapi.Deps) { d.Logger = log.New(io.Discard, "", 0) }) // failure is expected
 	if err := os.RemoveAll(env.Storage.Dir); err != nil {
 		t.Fatal(err)
 	}

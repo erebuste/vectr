@@ -18,6 +18,7 @@ type Deps struct {
 	Storage *storage.Storage
 	Config  config.Config
 	Now     func() time.Time
+	Logger  *log.Logger // nil: log.Default()
 }
 
 type server struct{ Deps }
@@ -25,6 +26,9 @@ type server struct{ Deps }
 func New(d Deps) http.Handler {
 	if d.Now == nil {
 		d.Now = time.Now
+	}
+	if d.Logger == nil {
+		d.Logger = log.Default()
 	}
 	s := &server{d}
 	mux := http.NewServeMux()
@@ -39,7 +43,7 @@ func (s *server) healthz(w http.ResponseWriter, r *http.Request) {
 		err = s.Storage.Check()
 	}
 	if err != nil {
-		log.Printf("healthz: %v", err)
+		s.Logger.Printf("healthz: %v", err)
 		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "error": err.Error()})
 		return
 	}

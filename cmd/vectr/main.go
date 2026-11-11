@@ -4,6 +4,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"net"
 	"net/http"
 	"os"
 	"strings"
@@ -53,11 +54,14 @@ func serve() error {
 	if err := db.Migrate(ctx, pool); err != nil {
 		return err
 	}
+	ln, err := net.Listen("tcp", cfg.Listen)
+	if err != nil {
+		return err
+	}
 	srv := &http.Server{
-		Addr:              cfg.Listen,
 		Handler:           httpapi.New(httpapi.Deps{Store: store.New(pool), Storage: st, Config: cfg}),
 		ReadHeaderTimeout: 30 * time.Second,
 	}
-	fmt.Fprintln(os.Stderr, "vectr: listening on", cfg.Listen)
-	return srv.ListenAndServe()
+	fmt.Fprintln(os.Stderr, "vectr: listening on", ln.Addr())
+	return srv.Serve(ln)
 }

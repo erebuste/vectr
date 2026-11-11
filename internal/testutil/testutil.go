@@ -51,6 +51,39 @@ func (c *Clock) Advance(d time.Duration) {
 func New(t *testing.T, opts ...func(*httpapi.Deps)) *Env {
 	t.Helper()
 	ctx := context.Background()
+	dbURL := NewDatabase(t)
+	pool, err := db.Open(ctx, dbURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(pool.Close)
+	if err := db.Migrate(ctx, pool); err != nil {
+		t.Fatal(err)
+	}
+
+	st, err := storage.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	clock := &Clock{now: time.Now().Truncate(time.Microsecond)} // Postgres keeps microseconds
+	deps := httpapi.Deps{
+		Store:   store.New(pool),
+		Storage: st,
+		Config:  config.Config{DatabaseURL: dbURL, DataDir: st.Dir, Listen: ":0", ChunkBytes: 16777216},
+		Now:     clock.Now,
+	}
+	for _, o := range opts {
+		o(&deps)
+	}
+	srv := httptest.NewServer(httpapi.New(deps))
+	t.Cleanup(srv.Close) // registered last, so it runs before the pool and database go away
+	return &Env{URL: srv.URL, Store: deps.Store, Storage: deps.Storage, Clock: clock}
+}
+
+// NewDatabase creates an empty database vectr_test_<random>, dropped at cleanup, and returns its URL.
+func NewDatabase(t *testing.T) string {
+	t.Helper()
+	ctx := context.Background()
 	admin := os.Getenv("VECTR_TEST_DATABASE_URL")
 	if admin == "" {
 		t.Fatal("VECTR_TEST_DATABASE_URL is not set; run tests with bash scripts/test.sh")
@@ -84,32 +117,11 @@ func New(t *testing.T, opts ...func(*httpapi.Deps)) *Env {
 		t.Fatal(err)
 	}
 	u.Path = "/" + name
-	pool, err := db.Open(ctx, u.String())
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(pool.Close)
-	if err := db.Migrate(ctx, pool); err != nil {
-		t.Fatal(err)
-	}
-
-	st, err := storage.Open(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
-	clock := &Clock{now: time.Now().Truncate(time.Microsecond)} // Postgres keeps microseconds
-	deps := httpapi.Deps{
-		Store:   store.New(pool),
-		Storage: st,
-		Config:  config.Config{DatabaseURL: u.String(), DataDir: st.Dir, Listen: ":0", ChunkBytes: 16777216},
-		Now:     clock.Now,
-	}
-	for _, o := range opts {
-		o(&deps)
-	}
-	srv := httptest.NewServer(httpapi.New(deps))
-	t.Cleanup(srv.Close) // registered last, so it runs before the pool and database go away
-	return &Env{URL: srv.URL, Store: deps.Store, Storage: deps.Storage, Clock: clock}
+	q := u.Query() // pgx lets these override the path
+	q.Del("dbname")
+	q.Del("database")
+	u.RawQuery = q.Encode()
+	return u.String()
 }
 
 // Get sends GET URL+path with headers; the body is closed at test cleanup.
