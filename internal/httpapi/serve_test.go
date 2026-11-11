@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -284,5 +285,86 @@ func TestOptionedFilesNotCached(t *testing.T) {
 		if cc := res.Header.Get("Cache-Control"); res.StatusCode != 200 || cc != "no-store" {
 			t.Errorf("%v: status %d Cache-Control %q", h, res.StatusCode, cc)
 		}
+	}
+}
+
+// Only a single range with an explicit start > 0 is not a view; anything that could fetch the
+// start of the file is.
+func TestRangeViewRules(t *testing.T) {
+	env := testutil.New(t)
+	for _, c := range []struct {
+		rng     string
+		counted bool
+	}{
+		{"bytes=-100", true},
+		{"bytes=5-9,0-4", true},
+		{"bytes=0-3", true},
+		{"junk", true},
+		{"bytes=5-", false},
+		{"bytes=5-7", false},
+	} {
+		path := upload(t, env, "data.bin", []byte("0123456789"), map[string]string{"X-Vectr-Max-Views": "1"})
+		if res := env.Get(t, path, map[string]string{"Range": c.rng}); res.StatusCode >= 300 && res.StatusCode != 416 {
+			t.Fatalf("%q: status %d", c.rng, res.StatusCode)
+		}
+		res := env.Get(t, path, nil)
+		if counted := res.StatusCode == 404; counted != c.counted {
+			t.Errorf("%q: counted %v, want %v", c.rng, counted, c.counted)
+		}
+	}
+}
+
+func TestUnlockCookieExpires(t *testing.T) {
+	env := testutil.New(t)
+	path := upload(t, env, "shot.png", pngBytes, map[string]string{"X-Vectr-Password": "hunter22"})
+	res := postPassword(t, env, path, "hunter22")
+	cookies := res.Cookies()
+	if res.StatusCode != 303 || len(cookies) != 1 {
+		t.Fatalf("status %d cookies %v", res.StatusCode, cookies)
+	}
+	get := func() string {
+		return readBody(t, send(t, env.Client, "GET", env.URL+path, nil,
+			map[string]string{"Cookie": cookies[0].Name + "=" + cookies[0].Value}))
+	}
+	if body := get(); body != string(pngBytes) {
+		t.Fatalf("fresh cookie: %q", body)
+	}
+	env.Clock.Advance(61 * time.Minute)
+	if body := get(); !strings.Contains(body, "<form") {
+		t.Fatalf("expired cookie served %q", body)
+	}
+}
+
+func TestFinalViewConcurrent(t *testing.T) {
+	env := testutil.New(t)
+	path := upload(t, env, "shot.png", pngBytes, map[string]string{"X-Vectr-Max-Views": "1"})
+	codes := make(chan int, 10)
+	var wg sync.WaitGroup
+	for i := 0; i < 10; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			res, err := env.Client.Get(env.URL + path)
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			io.Copy(io.Discard, res.Body)
+			res.Body.Close()
+			codes <- res.StatusCode
+		}()
+	}
+	wg.Wait()
+	close(codes)
+	ok := 0
+	for c := range codes {
+		if c == 200 {
+			ok++
+		} else if c != 404 {
+			t.Errorf("status %d", c)
+		}
+	}
+	if ok != 1 {
+		t.Fatalf("%d responses were 200, want exactly 1", ok)
 	}
 }

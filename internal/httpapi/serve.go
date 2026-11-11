@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 
@@ -61,8 +62,7 @@ func (s *server) serveFile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer fh.Close()
-	// A view is a GET that starts at the beginning of the file; later range requests are not.
-	if rng := r.Header.Get("Range"); r.Method == http.MethodGet && (rng == "" || strings.HasPrefix(rng, "bytes=0-")) {
+	if r.Method == http.MethodGet && !continuesRange(r.Header.Values("Range")) {
 		counted, err := s.Store.CountView(r.Context(), f.ID)
 		if err != nil {
 			s.Logger.Printf("count view %s: %v", f.Name, err)
@@ -84,6 +84,37 @@ func (s *server) serveFile(w http.ResponseWriter, r *http.Request) {
 		h.Set("Cache-Control", "no-store")
 	}
 	http.ServeContent(w, r, "", f.CreatedAt, fh)
+}
+
+// continuesRange reports whether a GET is a later piece of a fetch and so not a view: exactly one
+// Range header holding one range "bytes=<start>-[<end>]" with start > 0. No Range, bytes=0-,
+// suffix ranges (bytes=-N), several ranges and malformed values all count as views.
+func continuesRange(vals []string) bool {
+	if len(vals) != 1 {
+		return false
+	}
+	spec, ok := strings.CutPrefix(vals[0], "bytes=")
+	if !ok {
+		return false
+	}
+	start, end, ok := strings.Cut(spec, "-")
+	if !ok || !digits(start) || (end != "" && !digits(end)) {
+		return false
+	}
+	n, err := strconv.ParseInt(start, 10, 64)
+	return err == nil && n > 0
+}
+
+func digits(s string) bool {
+	if s == "" {
+		return false
+	}
+	for _, c := range s {
+		if c < '0' || c > '9' {
+			return false
+		}
+	}
+	return true
 }
 
 // unlockFile handles the password form, POST /i/{name}. It is a plain form post: no session and
@@ -112,38 +143,48 @@ func (s *server) unlockFile(w http.ResponseWriter, r *http.Request) {
 		s.renderPassword(w, http.StatusUnauthorized, "Wrong password.")
 		return
 	}
-	mac, err := s.unlockMAC(r, f.Name)
+	expiry := strconv.FormatInt(s.Now().Add(unlockTTL).Unix(), 10)
+	mac, err := s.unlockMAC(r, f.Name, expiry)
 	if err != nil {
 		s.Logger.Printf("unlock %s: %v", f.Name, err)
 		plain(w, http.StatusInternalServerError, "Something went wrong.")
 		return
 	}
-	http.SetCookie(w, &http.Cookie{Name: "vu_" + f.Name, Value: hex.EncodeToString(mac), Path: path,
+	http.SetCookie(w, &http.Cookie{Name: "vu_" + f.Name, Value: expiry + "." + hex.EncodeToString(mac), Path: path,
 		MaxAge: int(unlockTTL.Seconds()), HttpOnly: true, Secure: true, SameSite: http.SameSiteLaxMode})
 	http.Redirect(w, r, path, http.StatusSeeOther)
 }
 
-// unlockMAC is HMAC-SHA256(secret, name).
-func (s *server) unlockMAC(r *http.Request, name string) ([]byte, error) {
+// unlockMAC is HMAC-SHA256(secret, name + "|" + expiry), expiry in unix seconds.
+func (s *server) unlockMAC(r *http.Request, name, expiry string) ([]byte, error) {
 	secret, err := s.Store.Setting(r.Context(), "secret")
 	if err != nil {
 		return nil, err
 	}
 	m := hmac.New(sha256.New, []byte(secret))
-	m.Write([]byte(name))
+	m.Write([]byte(name + "|" + expiry))
 	return m.Sum(nil), nil
 }
 
+// unlocked checks the cookie "<unix expiry>.<hex mac>": not yet expired (per Deps.Now) and signed.
 func (s *server) unlocked(r *http.Request, name string) bool {
 	c, err := r.Cookie("vu_" + name)
 	if err != nil {
 		return false
 	}
-	got, err := hex.DecodeString(c.Value)
+	expiry, sig, ok := strings.Cut(c.Value, ".")
+	if !ok || !digits(expiry) {
+		return false
+	}
+	exp, err := strconv.ParseInt(expiry, 10, 64)
+	if err != nil || s.Now().Unix() >= exp {
+		return false
+	}
+	got, err := hex.DecodeString(sig)
 	if err != nil {
 		return false
 	}
-	want, err := s.unlockMAC(r, name)
+	want, err := s.unlockMAC(r, name, expiry)
 	if err != nil {
 		s.Logger.Printf("unlock check %s: %v", name, err)
 		return false
