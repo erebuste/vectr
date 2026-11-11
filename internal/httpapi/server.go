@@ -16,20 +16,21 @@ import (
 
 // Deps is everything the handlers need. Later optional fields: nil means the default.
 type Deps struct {
-	Store   *store.Store
-	Storage *storage.Storage
-	Config  config.Config
-	Now     func() time.Time
-	Logger  *log.Logger                         // nil: log.Default()
-	NewName func() string                       // nil: 8 random characters from [A-Za-z0-9]
-	Rename  func(oldPath, newPath string) error // nil: os.Rename
+	Store     *store.Store
+	Storage   *storage.Storage
+	Config    config.Config
+	Now       func() time.Time
+	Logger    *log.Logger                         // nil: log.Default()
+	NewName   func() string                       // nil: 8 random characters from [A-Za-z0-9]
+	Rename    func(oldPath, newPath string) error // nil: os.Rename
+	RemoveAll func(path string) error             // nil: os.RemoveAll
 }
 
 type server struct {
 	Deps
 	throttle       *Throttle // sign-in
 	unlockThrottle *Throttle // password-protected files
-	completing     sync.Map  // split upload ids being completed
+	completing     sync.Map  // split upload id -> *sync.Mutex serializing its completes
 }
 
 func New(d Deps) http.Handler {
@@ -44,6 +45,9 @@ func New(d Deps) http.Handler {
 	}
 	if d.Rename == nil {
 		d.Rename = os.Rename
+	}
+	if d.RemoveAll == nil {
+		d.RemoveAll = os.RemoveAll
 	}
 	s := &server{Deps: d, throttle: NewThrottle(d.Now), unlockThrottle: NewThrottle(d.Now)}
 	mux := http.NewServeMux()

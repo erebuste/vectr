@@ -9,7 +9,8 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 )
 
-// Upload is a split upload in progress; its pieces live in Storage.UploadDir(ID).
+// Upload is a split upload; its pieces live in Storage.UploadDir(ID) until it is finished.
+// FileName is the finished file, kept so a retried complete gets the same reply.
 type Upload struct {
 	ID               string
 	UserID           int64
@@ -17,13 +18,14 @@ type Upload struct {
 	Size, ChunkBytes int64
 	Options          []byte // JSON
 	CreatedAt        time.Time
+	FileName         *string
 }
 
-const uploadCols = "id::text, user_id, filename, size, chunk_bytes, options, created_at"
+const uploadCols = "id::text, user_id, filename, size, chunk_bytes, options, created_at, file_name"
 
 func scanUpload(row pgx.Row) (Upload, error) {
 	var u Upload
-	err := row.Scan(&u.ID, &u.UserID, &u.Filename, &u.Size, &u.ChunkBytes, &u.Options, &u.CreatedAt)
+	err := row.Scan(&u.ID, &u.UserID, &u.Filename, &u.Size, &u.ChunkBytes, &u.Options, &u.CreatedAt, &u.FileName)
 	var pe *pgconn.PgError
 	if errors.Is(err, pgx.ErrNoRows) || (errors.As(err, &pe) && pe.Code == "22P02") { // 22P02: id is not a uuid
 		return Upload{}, ErrNotFound
@@ -40,6 +42,12 @@ func (s *Store) CreateUpload(ctx context.Context, userID int64, filename string,
 // UploadByID returns ErrNotFound for an unknown id or one that is not a UUID.
 func (s *Store) UploadByID(ctx context.Context, id string) (Upload, error) {
 	return scanUpload(s.Pool.QueryRow(ctx, "SELECT "+uploadCols+" FROM uploads WHERE id = $1", id))
+}
+
+// FinishUpload records the file a split upload became.
+func (s *Store) FinishUpload(ctx context.Context, id, fileName string) error {
+	_, err := s.Pool.Exec(ctx, "UPDATE uploads SET file_name = $2 WHERE id = $1", id, fileName)
+	return err
 }
 
 // StaleUploads are the ids of split uploads started before olderThan.

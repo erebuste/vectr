@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strconv"
+	"sync"
 
 	"github.com/tagged/vectr/internal/store"
 )
@@ -45,6 +46,10 @@ func (s *server) startUpload(w http.ResponseWriter, r *http.Request) {
 	}
 	if in.Size > limit {
 		tooBig(w, limit)
+		return
+	}
+	if pieces(in.Size, s.Config.ChunkBytes) > maxPieces { // bounds the received/missing lists
+		writeError(w, http.StatusBadRequest, "This file needs too many pieces. Ask the admin to raise VECTR_CHUNK_BYTES.")
 		return
 	}
 	if opts.Password != "" { // hash now: the plain password never reaches the database
@@ -91,7 +96,12 @@ func (s *server) ownUpload(w http.ResponseWriter, r *http.Request, id string) (s
 	return u, true
 }
 
-func pieceCount(u store.Upload) int64 { return (u.Size + u.ChunkBytes - 1) / u.ChunkBytes }
+const maxPieces = 100000
+
+// pieces is ceil(size/chunkBytes) for positive operands, without overflow.
+func pieces(size, chunkBytes int64) int64 { return 1 + (size-1)/chunkBytes }
+
+func pieceCount(u store.Upload) int64 { return pieces(u.Size, u.ChunkBytes) }
 
 func (s *server) piecePath(u store.Upload, i int64) string {
 	return filepath.Join(s.Storage.UploadDir(u.ID), strconv.FormatInt(i, 10))
@@ -100,6 +110,10 @@ func (s *server) piecePath(u store.Upload, i int64) string {
 func (s *server) putPiece(w http.ResponseWriter, r *http.Request) {
 	u, ok := s.ownUpload(w, r, r.PathValue("id"))
 	if !ok {
+		return
+	}
+	if u.FileName != nil {
+		writeError(w, http.StatusConflict, "This upload is already finished.")
 		return
 	}
 	i, err := strconv.ParseInt(r.PathValue("index"), 10, 64)
@@ -161,6 +175,17 @@ func (s *server) uploadStatus(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	if u.FileName != nil {
+		base, err := s.Store.Setting(r.Context(), "link_base_url")
+		if err != nil {
+			s.Logger.Printf("upload status: %v", err)
+			writeError(w, http.StatusInternalServerError, "Something went wrong.")
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"chunkBytes": u.ChunkBytes, "received": []int64{},
+			"done": linkReply(base, *u.FileName)})
+		return
+	}
 	got, err := s.received(u)
 	if err != nil {
 		s.Logger.Printf("upload status: %v", err)
@@ -171,7 +196,9 @@ func (s *server) uploadStatus(w http.ResponseWriter, r *http.Request) {
 }
 
 // completeUpload joins the pieces and finalizes the file. Any failure leaves the upload and its
-// pieces as they were, so the client can retry.
+// pieces as they were, so the client can retry. It is idempotent: the row is kept with the new
+// file's name (the janitor removes it after 24 h), so a retry after a proxy timeout, or a
+// concurrent complete that waited for the lock, gets the same reply.
 func (s *server) completeUpload(w http.ResponseWriter, r *http.Request) {
 	u, ok := s.ownUpload(w, r, r.PathValue("id"))
 	if !ok {
@@ -179,18 +206,30 @@ func (s *server) completeUpload(w http.ResponseWriter, r *http.Request) {
 	}
 	// ponytail: in-process lock, fine while compose runs one vectr; a DB claim column if it ever scales out.
 	// A transaction lock would pin a pool connection for the whole join of a multi-GB file.
-	if _, busy := s.completing.LoadOrStore(u.ID, struct{}{}); busy {
-		writeError(w, http.StatusNotFound, "Upload not found.")
-		return
-	}
-	defer s.completing.Delete(u.ID)
-	if u, ok = s.ownUpload(w, r, u.ID); !ok { // completed by another request before the lock
+	// One mutex per upload id, never freed: a few bytes per split upload until restart.
+	mu, _ := s.completing.LoadOrStore(u.ID, new(sync.Mutex))
+	mu.(*sync.Mutex).Lock()
+	defer mu.(*sync.Mutex).Unlock()
+	if u, ok = s.ownUpload(w, r, u.ID); !ok { // re-read: another complete may have finished it
 		return
 	}
 	ctx := context.WithoutCancel(r.Context()) // a hang-up mid-join must not leave half a completion
 	base, err := s.Store.Setting(ctx, "link_base_url")
 	if err != nil {
 		s.saveFailed(w, "read link_base_url", err)
+		return
+	}
+	if u.FileName != nil {
+		f, err := s.Store.FileByName(ctx, *u.FileName)
+		if errors.Is(err, store.ErrNotFound) { // finished, then the file was deleted
+			writeError(w, http.StatusNotFound, "Upload not found.")
+			return
+		}
+		if err != nil {
+			s.saveFailed(w, "read finished file", err)
+			return
+		}
+		uploaded(w, base, f)
 		return
 	}
 	var opts UploadOptions
@@ -217,11 +256,13 @@ func (s *server) completeUpload(w http.ResponseWriter, r *http.Request) {
 		s.saveFailed(w, "finalize", err)
 		return
 	}
-	// The file exists now, so the reply is a success even if the cleanup below fails.
-	if err := s.Store.DeleteUpload(ctx, u.ID); err != nil {
-		s.Logger.Printf("upload: delete upload %s: %v", u.ID, err) // the janitor retries row and folder
-	} else if err := os.RemoveAll(s.Storage.UploadDir(u.ID)); err != nil {
-		s.Logger.Printf("upload: remove pieces of %s: %v", u.ID, err)
+	// The file exists now, so the reply is a success even if the bookkeeping below fails. The
+	// pieces go either way: without them a retry cannot make a second copy.
+	if err := s.Store.FinishUpload(ctx, u.ID, f.Name); err != nil {
+		s.Logger.Printf("upload: record finished upload %s: %v", u.ID, err)
+	}
+	if err := s.RemoveAll(s.Storage.UploadDir(u.ID)); err != nil {
+		s.Logger.Printf("upload: remove pieces of %s: %v", u.ID, err) // the janitor's sweep retries
 	}
 	uploaded(w, base, f)
 }

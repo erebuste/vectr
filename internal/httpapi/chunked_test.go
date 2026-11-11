@@ -4,8 +4,10 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"os"
 	"strings"
@@ -13,8 +15,10 @@ import (
 	"sync/atomic"
 	"syscall"
 	"testing"
+	"time"
 
 	"github.com/tagged/vectr/internal/httpapi"
+	"github.com/tagged/vectr/internal/janitor"
 	"github.com/tagged/vectr/internal/testutil"
 )
 
@@ -104,13 +108,103 @@ func TestSplitUploadRoundTrip(t *testing.T) {
 	if f := fileRow(t, env, nameOf(t, reply)); f.OriginalName != "big.txt" || f.Size != 10 {
 		t.Fatalf("row %+v", f)
 	}
-	if countUploads(t, env) != 0 {
-		t.Fatal("uploads row left behind")
+	u, err := env.Store.UploadByID(context.Background(), id) // kept for retries; the janitor removes it
+	if err != nil || u.FileName == nil || *u.FileName != nameOf(t, reply) {
+		t.Fatalf("uploads row %+v %v", u, err)
 	}
 	if _, err := os.Stat(env.Storage.UploadDir(id)); !os.IsNotExist(err) {
 		t.Fatalf("upload folder left behind: %v", err)
 	}
 	assertTmpEmpty(t, env)
+}
+
+func TestSplitUploadCompleteTwice(t *testing.T) {
+	env := splitEnv(t)
+	id := startSplit(t, env, env.AdminToken, "big.txt", 2, nil)
+	mustPut(t, env, id, 0, "ab")
+	status1, reply1 := complete(t, env, id)
+	status2, reply2 := complete(t, env, id)
+	if status1 != 200 || status2 != 200 || reply1["url"] != reply2["url"] || reply1["name"] != reply2["name"] {
+		t.Fatalf("got %d %v then %d %v", status1, reply1, status2, reply2)
+	}
+	if countFiles(t, env) != 1 {
+		t.Fatalf("%d files rows, want 1", countFiles(t, env))
+	}
+
+	status, reply := call(t, env, env.AdminToken, "GET", "/api/uploads/"+id, nil, nil)
+	done, _ := reply["done"].(map[string]any)
+	if status != 200 || fmt.Sprint(reply["received"]) != "[]" || done["url"] != reply1["url"] || done["name"] != reply1["name"] {
+		t.Fatalf("GET after complete: %d %v", status, reply)
+	}
+	status, reply = putPiece(t, env, id, 0, "ab")
+	wantRefusal(t, status, reply, 409, "This upload is already finished.")
+
+	// Once the finished file is deleted, a retry has nothing to return.
+	f := fileRow(t, env, nameOf(t, reply1))
+	if err := env.Store.DeleteFile(context.Background(), f.ID); err != nil {
+		t.Fatal(err)
+	}
+	status, reply = complete(t, env, id)
+	wantRefusal(t, status, reply, 404, "Upload not found.")
+}
+
+func TestSplitUploadTooManyPieces(t *testing.T) {
+	env := splitEnv(t)
+	body := []byte(`{"filename":"big.bin","size":400004}`) // 100001 pieces of 4 bytes
+	status, reply := call(t, env, env.AdminToken, "POST", "/api/uploads", body, nil)
+	wantRefusal(t, status, reply, 400, "This file needs too many pieces. Ask the admin to raise VECTR_CHUNK_BYTES.")
+	if countUploads(t, env) != 0 {
+		t.Fatal("an uploads row was written")
+	}
+	startSplit(t, env, env.AdminToken, "big.bin", 400000, nil) // exactly 100000 is fine
+}
+
+// The piece count must not overflow when chunkBytes is near MaxInt64.
+func TestSplitUploadHugeChunk(t *testing.T) {
+	env := testutil.New(t, func(d *httpapi.Deps) { d.Config.ChunkBytes = math.MaxInt64 })
+	body, _ := json.Marshal(map[string]any{"filename": "a.txt", "size": 2})
+	status, reply := call(t, env, env.AdminToken, "POST", "/api/uploads", body, nil)
+	if status != 201 {
+		t.Fatalf("start: %d %v", status, reply)
+	}
+	id := reply["id"].(string)
+	if status, reply := putPiece(t, env, id, 1, "ab"); status != 400 {
+		t.Fatalf("piece 1 of a one-piece upload: %d %v", status, reply)
+	}
+	mustPut(t, env, id, 0, "ab")
+	if status, reply := complete(t, env, id); status != 200 || served(t, env, reply) != "ab" {
+		t.Fatalf("complete: %d %v", status, reply)
+	}
+}
+
+// A folder that could not be removed at complete is removed by the janitor's sweep.
+func TestSplitUploadLeftoverFolderSwept(t *testing.T) {
+	env := splitEnv(t, func(d *httpapi.Deps) {
+		d.RemoveAll = func(string) error { return errors.New("boom") }
+	})
+	id := startSplit(t, env, env.AdminToken, "big.txt", 2, nil)
+	mustPut(t, env, id, 0, "ab")
+	if status, reply := complete(t, env, id); status != 200 {
+		t.Fatalf("complete: %d %v", status, reply)
+	}
+	if countUploads(t, env) != 1 {
+		t.Fatal("uploads row gone")
+	}
+	if _, err := os.Stat(env.Storage.UploadDir(id)); err != nil {
+		t.Fatalf("folder should still be there: %v", err)
+	}
+	if _, err := janitor.Sweep(context.Background(), env.Store, env.Storage, time.Now().Add(25*time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(env.Storage.UploadDir(id)); !os.IsNotExist(err) {
+		t.Fatalf("folder survived the sweep: %v", err)
+	}
+	if countUploads(t, env) != 0 {
+		t.Fatal("uploads row survived the sweep")
+	}
+	if countFiles(t, env) != 1 {
+		t.Fatal("the finished file was swept")
+	}
 }
 
 func TestSplitUploadResume(t *testing.T) {
@@ -310,7 +404,7 @@ func TestSplitUploadWithSession(t *testing.T) {
 	res.Body.Close()
 }
 
-// Two completes at once make one file; the loser gets 404.
+// Completes at once make one file, and all of them get its link.
 func TestSplitUploadConcurrentComplete(t *testing.T) {
 	env := splitEnv(t)
 	id := startSplit(t, env, env.AdminToken, "big.txt", 10, nil)
@@ -319,26 +413,24 @@ func TestSplitUploadConcurrentComplete(t *testing.T) {
 	mustPut(t, env, id, 2, "ij")
 	var wg sync.WaitGroup
 	statuses := make([]int, 4)
+	urls := make([]any, 4)
 	for i := range statuses {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			statuses[i], _ = complete(t, env, id)
+			var reply map[string]any
+			statuses[i], reply = complete(t, env, id)
+			urls[i] = reply["url"]
 		}()
 	}
 	wg.Wait()
-	ok := 0
-	for _, s := range statuses {
-		switch s {
-		case 200:
-			ok++
-		case 404:
-		default:
-			t.Errorf("status %d", s)
+	for i := range statuses {
+		if statuses[i] != 200 || urls[i] != urls[0] {
+			t.Fatalf("statuses %v, urls %v", statuses, urls)
 		}
 	}
-	if ok != 1 || countFiles(t, env) != 1 {
-		t.Fatalf("statuses %v, %d files", statuses, countFiles(t, env))
+	if countFiles(t, env) != 1 {
+		t.Fatalf("%d files rows, want 1", countFiles(t, env))
 	}
 }
 

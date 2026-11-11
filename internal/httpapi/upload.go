@@ -152,7 +152,11 @@ func (s *server) upload(w http.ResponseWriter, r *http.Request) {
 
 // uploaded is the reply to a finished upload, single-request or split.
 func uploaded(w http.ResponseWriter, base string, f store.File) {
-	writeJSON(w, http.StatusOK, map[string]string{"url": strings.TrimRight(base, "/") + "/i/" + f.Name, "name": f.Name})
+	writeJSON(w, http.StatusOK, linkReply(base, f.Name))
+}
+
+func linkReply(base, name string) map[string]string {
+	return map[string]string{"url": strings.TrimRight(base, "/") + "/i/" + name, "name": name}
 }
 
 func tooBig(w http.ResponseWriter, limit int64) {
