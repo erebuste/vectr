@@ -46,9 +46,16 @@ var (
 	extensionPattern   = regexp.MustCompile(`^\.?[A-Za-z0-9][A-Za-z0-9._-]*$`)
 )
 
+// reservedRoutes are Vectr's own paths and the panel's pages; the file route may not use them.
+var reservedRoutes = []string{"/api", "/raw", "/assets", "/healthz", "/login", "/register", "/files",
+	"/upload", "/stats", "/settings", "/admin", "/exports", "/uploaders"}
+
 func validateServerSettings(in store.ServerSettings) string {
 	if !serverRoutePattern.MatchString(in.Route) {
 		return "Route must be / followed by 1 to 32 lowercase letters, digits or hyphens."
+	}
+	if slices.Contains(reservedRoutes, in.Route) {
+		return "Route " + in.Route + " is used by Vectr itself."
 	}
 	if in.RandomLength < 4 || in.RandomLength > 32 {
 		return "Random name length must be between 4 and 32."

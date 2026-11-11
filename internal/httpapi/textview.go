@@ -32,21 +32,26 @@ func acceptsHTML(r *http.Request) bool {
 	return strings.Contains(r.Header.Get("Accept"), "text/html")
 }
 
-// serveRaw handles GET and HEAD /raw/{name}. Text is always plain; anything else redirects to /i/.
+// serveRaw handles GET and HEAD /raw/{name}. Text is always plain; anything else redirects to the route.
 func (s *server) serveRaw(w http.ResponseWriter, r *http.Request) {
-	f, ok := s.liveFile(w, r)
+	settings := s.settings(r.Context())
+	if settings.MaxUploadBytes < 1 { // settings could not be read: the route is unknown
+		plain(w, http.StatusInternalServerError, "Something went wrong.")
+		return
+	}
+	f, ok := s.liveFile(w, r, r.PathValue("name"))
 	if !ok {
 		return
 	}
 	if f.Kind != "text" {
-		http.Redirect(w, r, "/i/"+url.PathEscape(f.Name), http.StatusFound)
+		http.Redirect(w, r, settings.Route+"/"+url.PathEscape(f.Name), http.StatusFound)
 		return
 	}
-	s.serveBytes(w, r, f, r.URL.Query().Get("download") == "1")
+	s.serveBytes(w, r, f, settings.Route, r.URL.Query().Get("download") == "1")
 }
 
-func (s *server) serveText(w http.ResponseWriter, r *http.Request, f store.File) {
-	fh, ok := s.openCounted(w, r, f)
+func (s *server) serveText(w http.ResponseWriter, r *http.Request, f store.File, route string) {
+	fh, ok := s.openCounted(w, r, f, route)
 	if !ok {
 		return
 	}

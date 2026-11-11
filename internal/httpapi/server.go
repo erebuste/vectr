@@ -6,7 +6,9 @@ import (
 	"io/fs"
 	"log"
 	"net/http"
+	"net/url"
 	"os"
+	"strings"
 	"sync"
 	"time"
 
@@ -92,27 +94,58 @@ func New(d Deps) http.Handler {
 	mux.HandleFunc("GET /api/files/{name}/thumb", s.requireUser(s.serveThumb))
 	mux.HandleFunc("GET /api/files/{name}/preview", s.requireUser(s.servePreview))
 	mux.HandleFunc("GET /api/files/{name}/raw", s.requireUser(s.serveOwnerRaw))
-	mux.HandleFunc("GET /i/{name}", s.serveFile) // GET also matches HEAD
-	mux.HandleFunc("POST /i/{name}", s.unlockFile)
 	mux.HandleFunc("GET /raw/{name}", s.serveRaw)
 	mux.HandleFunc("/api/", s.apiNotFound) // unknown /api paths stay JSON, not the panel
-	// "GET /" conflicts with the method-agnostic "/api/" subtree, so the panel
-	// is a wrapper. GET and HEAD only; /api, /i, /raw and /healthz stay on mux.
+	// "GET /" conflicts with the method-agnostic "/api/" subtree, and the file route
+	// changes at runtime, so both live in a wrapper. /api, /raw and /healthz stay on mux.
 	return panelFallback{mux: mux, srv: s}
 }
 
-// panelFallback serves the embedded panel for GET and HEAD that are not API or file routes.
+// panelFallback serves the file route (settings.Route) and, for other GET and HEAD
+// outside /api, /raw and /healthz, the embedded panel.
 type panelFallback struct {
 	mux http.Handler
 	srv *server
 }
 
 func (p panelFallback) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	if (r.Method == http.MethodGet || r.Method == http.MethodHead) && !panelExcluded(r.URL.Path) {
+	if fixedPath(r.URL.Path) {
+		p.mux.ServeHTTP(w, r)
+		return
+	}
+	settings := p.srv.settings(r.Context())
+	if settings.MaxUploadBytes < 1 { // settings could not be read: the route is unknown
+		plain(w, http.StatusInternalServerError, "Something went wrong.")
+		return
+	}
+	if name, ok := routeName(r.URL.EscapedPath(), settings.Route); ok {
+		switch r.Method {
+		case http.MethodGet, http.MethodHead:
+			p.srv.serveFile(w, r, name, settings.Route)
+		case http.MethodPost:
+			p.srv.unlockFile(w, r, name, settings.Route)
+		default:
+			w.Header().Set("Allow", "GET, HEAD, POST")
+			plain(w, http.StatusMethodNotAllowed, "Method not allowed.")
+		}
+		return
+	}
+	if (r.Method == http.MethodGet || r.Method == http.MethodHead) && !panelExcluded(r.URL.Path, settings.Route) {
 		p.srv.panel(w, r)
 		return
 	}
-	p.mux.ServeHTTP(w, r)
+	notFound(w)
+}
+
+// routeName returns <name> from the escaped path <route>/<name>, one segment. The name
+// is only ever a database key (liveFile), never a file path.
+func routeName(escaped, route string) (string, bool) {
+	rest, ok := strings.CutPrefix(escaped, route+"/")
+	if !ok || rest == "" || strings.Contains(rest, "/") {
+		return "", false
+	}
+	name, err := url.PathUnescape(rest)
+	return name, err == nil
 }
 
 // healthz covers the database and the data folder (spec §13).

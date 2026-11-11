@@ -60,7 +60,7 @@ func TestServerSettingsRoundTrip(t *testing.T) {
 	e := testutil.New(t)
 	c := e.Login(t, "admin", "admin-password")
 	want := defaultServerSettings()
-	want["route"], want["randomLength"] = "/files", float64(32)
+	want["route"], want["randomLength"] = "/f", float64(32)
 	want["assumeMime"], want["stripGps"] = false, true
 	want["disabledExt"], want["maxUploadBytes"] = []any{"exe", ".BAT"}, float64(1234)
 	want["defaultExpiration"], want["nameFormat"], want["datePattern"] = "30d", "gfycat", "YYYY.MM.DD_HHmmss"

@@ -25,10 +25,10 @@ var passwordPage = template.Must(template.ParseFS(templatesFS, "templates/passwo
 
 const unlockTTL = time.Hour
 
-// liveFile looks {name} up in the database (never on disk) and replies 404 when it is unknown,
+// liveFile looks name up in the database (never on disk) and replies 404 when it is unknown,
 // expired or out of views.
-func (s *server) liveFile(w http.ResponseWriter, r *http.Request) (store.File, bool) {
-	f, err := s.Store.FileByName(r.Context(), r.PathValue("name"))
+func (s *server) liveFile(w http.ResponseWriter, r *http.Request, name string) (store.File, bool) {
+	f, err := s.Store.FileByName(r.Context(), name)
 	if err != nil {
 		if errors.Is(err, store.ErrNotFound) {
 			notFound(w)
@@ -45,26 +45,26 @@ func (s *server) liveFile(w http.ResponseWriter, r *http.Request) (store.File, b
 	return f, true
 }
 
-// serveFile handles GET and HEAD /i/{name}: the raw file, the text viewer, or the password page.
-func (s *server) serveFile(w http.ResponseWriter, r *http.Request) {
-	f, ok := s.liveFile(w, r)
+// serveFile handles GET and HEAD <route>/<name>: the raw file, the text viewer, or the password page.
+func (s *server) serveFile(w http.ResponseWriter, r *http.Request, name, route string) {
+	f, ok := s.liveFile(w, r, name)
 	if !ok {
 		return
 	}
 	if f.Kind == "text" && acceptsHTML(r) {
-		s.serveText(w, r, f)
+		s.serveText(w, r, f, route)
 		return
 	}
-	s.serveBytes(w, r, f, false)
+	s.serveBytes(w, r, f, route, false)
 }
 
 // openCounted applies the password check and the view count, then opens the file.
-// On failure it has written the response (and closed nothing it returns).
-func (s *server) openCounted(w http.ResponseWriter, r *http.Request, f store.File) (*os.File, bool) {
+// On failure it has written the response (and closed nothing it returns). route is the file route.
+func (s *server) openCounted(w http.ResponseWriter, r *http.Request, f store.File, route string) (*os.File, bool) {
 	if f.PasswordHash != nil && !s.unlocked(r, f.Name) {
 		action := ""
-		if strings.HasPrefix(r.URL.Path, "/raw/") { // the form posts to /i/, where the unlock cookie is scoped
-			action = "/i/" + url.PathEscape(f.Name)
+		if strings.HasPrefix(r.URL.Path, "/raw/") { // the form posts to the route, where the unlock cookie is scoped
+			action = route + "/" + url.PathEscape(f.Name)
 		}
 		s.renderPassword(w, http.StatusOK, "", action)
 		return nil, false
@@ -93,8 +93,8 @@ func (s *server) openCounted(w http.ResponseWriter, r *http.Request, f store.Fil
 }
 
 // serveBytes sends the file itself. Text is always text/plain. download adds Content-Disposition.
-func (s *server) serveBytes(w http.ResponseWriter, r *http.Request, f store.File, download bool) {
-	fh, ok := s.openCounted(w, r, f)
+func (s *server) serveBytes(w http.ResponseWriter, r *http.Request, f store.File, route string, download bool) {
+	fh, ok := s.openCounted(w, r, f, route)
 	if !ok {
 		return
 	}
@@ -102,7 +102,7 @@ func (s *server) serveBytes(w http.ResponseWriter, r *http.Request, f store.File
 	h := w.Header()
 	if f.Kind == "text" {
 		h.Set("Content-Type", "text/plain; charset=utf-8")
-		if !strings.HasPrefix(r.URL.Path, "/raw/") { // /i/ also serves the HTML viewer for this URL
+		if !strings.HasPrefix(r.URL.Path, "/raw/") { // the route also serves the HTML viewer for this URL
 			h.Set("Vary", "Accept")
 		}
 	} else {
@@ -145,7 +145,7 @@ func unlockExpiry(r *http.Request, name string) (exp int64, c *http.Cookie, ok b
 }
 
 // mirrorRawCookie copies a valid unlock cookie onto /raw/<name>. The original cookie's Path
-// is /i/<name> (Task 4), so a browser that just opened the viewer would otherwise not send it.
+// is <route>/<name>, so a browser that just opened the viewer would otherwise not send it.
 func (s *server) mirrorRawCookie(w http.ResponseWriter, r *http.Request, f store.File) {
 	if f.PasswordHash == nil {
 		return
@@ -195,14 +195,15 @@ func digits(s string) bool {
 	return true
 }
 
-// unlockFile handles the password form, POST /i/{name}. It is a plain form post: no session and
+// unlockFile handles the password form, POST <route>/<name>. It is a plain form post: no session and
 // no X-Requested-With (ruling R2). Wrong guesses are throttled per file name and client IP.
-func (s *server) unlockFile(w http.ResponseWriter, r *http.Request) {
-	f, ok := s.liveFile(w, r)
+// The unlock cookie is scoped to the route at the time of unlocking.
+func (s *server) unlockFile(w http.ResponseWriter, r *http.Request, name, route string) {
+	f, ok := s.liveFile(w, r, name)
 	if !ok {
 		return
 	}
-	path := "/i/" + url.PathEscape(f.Name)
+	path := route + "/" + url.PathEscape(f.Name)
 	if f.PasswordHash == nil {
 		http.Redirect(w, r, path, http.StatusSeeOther)
 		return

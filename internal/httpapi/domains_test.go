@@ -176,13 +176,13 @@ func TestFilesListUrlUsesUserDomain(t *testing.T) {
 	addDomain(t, e, a, "https://files.example")
 	_, reply := e.Upload(t, e.AdminToken, "x.txt", []byte("hello"), nil)
 	chooseDomain(t, e, a, "https://files.example")
-	adminRequest(t, a, "PUT", e.URL+"/api/admin/settings", `{"route":"/files"}`, 204)
+	adminRequest(t, a, "PUT", e.URL+"/api/admin/settings", `{"route":"/f"}`, 204)
 	p := listPage(t, e, a, "")
-	if len(p.Files) != 1 || p.Files[0].URL != "https://files.example/files/"+nameOf(t, reply) {
+	if len(p.Files) != 1 || p.Files[0].URL != "https://files.example/f/"+nameOf(t, reply) {
 		t.Fatalf("files: %v", p.Files)
 	}
 	status, reply := e.Upload(t, e.AdminToken, "y.txt", []byte("hello"), nil)
-	if status != 200 || !strings.HasPrefix(reply["url"].(string), "https://files.example/files/") {
+	if status != 200 || !strings.HasPrefix(reply["url"].(string), "https://files.example/f/") {
 		t.Fatalf("route: %d %v", status, reply)
 	}
 }

@@ -11,13 +11,9 @@ import (
 
 // panel serves the embedded single-page app. A real file is returned as-is
 // (never a directory listing). Anything else, including a refresh of a client
-// route, is index.html. GET and HEAD only; /api, /i, /raw and /healthz are
-// left to their own handlers.
+// route, is index.html. GET and HEAD only; the caller (panelFallback) keeps
+// panelExcluded paths away from it.
 func (s *server) panel(w http.ResponseWriter, r *http.Request) {
-	if panelExcluded(r.URL.Path) {
-		notFound(w)
-		return
-	}
 	name := panelRel(r.URL.Path)
 	if name != "" && name != "index.html" {
 		if f, info, err := openPanel(s.Panel, name); err == nil {
@@ -39,11 +35,20 @@ func (s *server) apiNotFound(w http.ResponseWriter, _ *http.Request) {
 	writeError(w, http.StatusNotFound, "Not found.")
 }
 
-func panelExcluded(p string) bool {
-	return p == "/api" || strings.HasPrefix(p, "/api/") ||
-		p == "/i" || strings.HasPrefix(p, "/i/") ||
-		p == "/raw" || strings.HasPrefix(p, "/raw/") ||
-		p == "/healthz"
+// defaultRoute stays out of the panel after a route change, so old links 404 plainly.
+const defaultRoute = "/i"
+
+// fixedPath reports whether p belongs to the mux's own routes: /api, /raw and /healthz.
+func fixedPath(p string) bool {
+	return under(p, "/api") || under(p, "/raw") || p == "/healthz"
+}
+
+func panelExcluded(p, route string) bool {
+	return fixedPath(p) || under(p, route) || under(p, defaultRoute)
+}
+
+func under(p, prefix string) bool {
+	return p == prefix || strings.HasPrefix(p, prefix+"/")
 }
 
 func panelRel(urlPath string) string {
