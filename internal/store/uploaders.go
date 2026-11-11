@@ -53,11 +53,13 @@ func (s *Store) CreateUploader(ctx context.Context, userID int64, name string, s
 	return u, token, err
 }
 
-// UploaderByToken returns the uploader and its user, and records now as its last use.
+// UploaderByToken returns the uploader and its user, and records now as its last use (never
+// moving it backwards when requests finish out of order).
 func (s *Store) UploaderByToken(ctx context.Context, token string, now time.Time) (Uploader, User, error) {
 	var up Uploader
 	var u User
-	err := s.Pool.QueryRow(ctx, `WITH up AS (UPDATE uploaders SET last_used_at = $2 WHERE token_hash = $1 RETURNING *)
+	err := s.Pool.QueryRow(ctx, `WITH up AS (UPDATE uploaders SET last_used_at = GREATEST(last_used_at, $2)
+			WHERE token_hash = $1 RETURNING *)
 		SELECT up.id, up.user_id, up.name, up.settings, up.created_at, up.last_used_at,
 			u.id, u.username, u.password_hash, u.role, u.created_at, u.default_domain
 		FROM up JOIN users u ON u.id = up.user_id`, hashToken(token), now).Scan(
@@ -106,15 +108,31 @@ func (s *Store) DeleteUploader(ctx context.Context, userID, id int64) error {
 }
 
 // SetUploadToken gives the user's "Default" uploader a new token, creating that uploader if
-// absent. Kept for the panel's POST /api/me/token until Task 15 (ruling P2).
+// absent. Kept for the panel's POST /api/me/token until Task 15 (ruling P2). The user row lock
+// serializes rotations, so two of them can't each create a Default.
 func (s *Store) SetUploadToken(ctx context.Context, userID int64) (string, error) {
 	token, err := newToken()
 	if err != nil {
 		return "", err
 	}
-	_, err = s.Pool.Exec(ctx, `WITH up AS (UPDATE uploaders SET token_hash = $2
+	tx, err := s.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
+	if err != nil {
+		return "", err
+	}
+	defer tx.Rollback(ctx)
+	if err := tx.QueryRow(ctx, "SELECT id FROM users WHERE id = $1 FOR UPDATE", userID).Scan(new(int64)); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return "", ErrNotFound
+		}
+		return "", err
+	}
+	// Read Committed: this statement's snapshot is taken after the lock, so it sees a Default
+	// created by the rotation we waited for.
+	if _, err := tx.Exec(ctx, `WITH up AS (UPDATE uploaders SET token_hash = $2
 			WHERE id = (SELECT min(id) FROM uploaders WHERE user_id = $1 AND name = 'Default') RETURNING 1)
 		INSERT INTO uploaders (user_id, name, token_hash) SELECT $1, 'Default', $2 WHERE NOT EXISTS (SELECT 1 FROM up)`,
-		userID, hashToken(token))
-	return token, err
+		userID, hashToken(token)); err != nil {
+		return "", err
+	}
+	return token, tx.Commit(ctx)
 }

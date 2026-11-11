@@ -266,3 +266,111 @@ func TestRegenerateTokenRecreatesDefault(t *testing.T) {
 		t.Fatalf("uploaders %+v", ups)
 	}
 }
+
+// A rotation racing another one that is creating the Default (simulated by a transaction
+// that, like SetUploadToken, locks the user and inserts a Default) must not add a second one.
+func TestSetUploadTokenConcurrentCreatesOneDefault(t *testing.T) {
+	env := testutil.New(t)
+	ctx := context.Background()
+	env.NewUser(t, "bob")
+	bob, _ := env.Store.UserByName(ctx, "bob")
+	ups, _ := env.Store.ListUploaders(ctx, bob.ID)
+	if err := env.Store.DeleteUploader(ctx, bob.ID, ups[0].ID); err != nil {
+		t.Fatal(err)
+	}
+	other := strings.Repeat("cd", 32)
+	sum := sha256.Sum256([]byte(other))
+	tx, err := env.Store.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx)
+	if _, err := tx.Exec(ctx, "SELECT 1 FROM users WHERE id = $1 FOR UPDATE", bob.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.Exec(ctx, "INSERT INTO uploaders (user_id, name, token_hash) VALUES ($1, 'Default', $2)", bob.ID, sum[:]); err != nil {
+		t.Fatal(err)
+	}
+	type result struct {
+		token string
+		err   error
+	}
+	done := make(chan result, 1)
+	go func() {
+		token, err := env.Store.SetUploadToken(ctx, bob.ID)
+		done <- result{token, err}
+	}()
+	var got *result
+	select { // the fixed code waits for the lock; give unfixed code time to finish first
+	case r := <-done:
+		got = &r
+	case <-time.After(300 * time.Millisecond):
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if got == nil {
+		r := <-done
+		got = &r
+	}
+	if got.err != nil {
+		t.Fatal(got.err)
+	}
+	token := got.token
+	ups, _ = env.Store.ListUploaders(ctx, bob.ID)
+	if len(ups) != 1 || ups[0].Name != "Default" {
+		t.Fatalf("uploaders %+v", ups)
+	}
+	if _, _, err := env.Store.UploaderByToken(ctx, other, env.Clock.Now()); err == nil {
+		t.Fatal("the earlier rotation's token still works")
+	}
+	if _, _, err := env.Store.UploaderByToken(ctx, token, env.Clock.Now()); err != nil {
+		t.Fatalf("latest token: %v", err)
+	}
+}
+
+// A slower request finishing last must not move last_used_at backwards.
+func TestUploaderLastUsedNeverMovesBack(t *testing.T) {
+	env := testutil.New(t)
+	ctx := context.Background()
+	later := env.Clock.Now().Add(time.Hour)
+	for _, at := range []time.Time{later, later.Add(-time.Minute)} {
+		if _, _, err := env.Store.UploaderByToken(ctx, env.AdminToken, at); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := adminDefault(t, env).LastUsedAt; got == nil || !got.Equal(later) {
+		t.Fatalf("last used %v, want %v", got, later)
+	}
+}
+
+func adminDefault(t *testing.T, env *testutil.Env) store.Uploader {
+	t.Helper()
+	admin, _ := env.Store.UserByName(context.Background(), "admin")
+	ups, err := env.Store.ListUploaders(context.Background(), admin.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return ups[0]
+}
+
+func TestUploaderLastUsedBySplitUpload(t *testing.T) {
+	env := splitEnv(t)
+	step := func(what string, do func()) {
+		t.Helper()
+		env.Clock.Advance(time.Minute)
+		want := env.Clock.Now()
+		do()
+		if got := adminDefault(t, env).LastUsedAt; got == nil || !got.Equal(want) {
+			t.Fatalf("%s: last used %v, want %v", what, got, want)
+		}
+	}
+	var id string
+	step("create", func() { id = startSplit(t, env, env.AdminToken, "big.txt", 4, nil) })
+	step("piece", func() { mustPut(t, env, id, 0, "abcd") })
+	step("complete", func() {
+		if status, reply := complete(t, env, id); status != 200 {
+			t.Fatalf("complete: %d %v", status, reply)
+		}
+	})
+}
