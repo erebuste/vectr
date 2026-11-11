@@ -6,6 +6,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io/fs"
 	"net"
 	"net/http"
 	"os"
@@ -21,6 +22,7 @@ import (
 	"github.com/tagged/vectr/internal/store"
 	"github.com/tagged/vectr/internal/thumb"
 	"github.com/tagged/vectr/internal/zipline"
+	"github.com/tagged/vectr/web"
 )
 
 func main() {
@@ -81,12 +83,16 @@ func serve() error {
 	for _, id := range pending {
 		queue.Enqueue(id)
 	}
+	panel, err := fs.Sub(web.Dist, "dist")
+	if err != nil {
+		return err
+	}
 	ln, err := net.Listen("tcp", cfg.Listen)
 	if err != nil {
 		return err
 	}
 	srv := &http.Server{
-		Handler:           httpapi.New(httpapi.Deps{Store: users, Storage: st, Config: cfg, Thumbs: queue}),
+		Handler:           httpapi.New(httpapi.Deps{Store: users, Storage: st, Config: cfg, Thumbs: queue, Panel: panel}),
 		ReadHeaderTimeout: 30 * time.Second,
 	}
 	go janitor.Run(ctx, users, st, time.Minute)

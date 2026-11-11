@@ -1,0 +1,99 @@
+package httpapi
+
+import (
+	"bytes"
+	"io"
+	"io/fs"
+	"net/http"
+	"path"
+	"strings"
+)
+
+// panel serves the embedded single-page app. A real file is returned as-is
+// (never a directory listing). Anything else, including a refresh of a client
+// route, is index.html. GET and HEAD only; /api, /i, /raw and /healthz are
+// left to their own handlers.
+func (s *server) panel(w http.ResponseWriter, r *http.Request) {
+	if panelExcluded(r.URL.Path) {
+		notFound(w)
+		return
+	}
+	name := panelRel(r.URL.Path)
+	if name != "" && name != "index.html" {
+		if f, info, err := openPanel(s.Panel, name); err == nil {
+			defer f.Close()
+			servePanel(w, r, name, f, info)
+			return
+		}
+	}
+	f, info, err := openPanel(s.Panel, "index.html")
+	if err != nil {
+		plain(w, http.StatusNotFound, "The web panel is not built into this binary.")
+		return
+	}
+	defer f.Close()
+	servePanel(w, r, "index.html", f, info)
+}
+
+func (s *server) apiNotFound(w http.ResponseWriter, _ *http.Request) {
+	writeError(w, http.StatusNotFound, "Not found.")
+}
+
+func panelExcluded(p string) bool {
+	return p == "/api" || strings.HasPrefix(p, "/api/") ||
+		p == "/i" || strings.HasPrefix(p, "/i/") ||
+		p == "/raw" || strings.HasPrefix(p, "/raw/") ||
+		p == "/healthz"
+}
+
+func panelRel(urlPath string) string {
+	rel := strings.TrimPrefix(path.Clean("/"+urlPath), "/")
+	if rel == "." || rel == "" || rel == ".." || strings.HasPrefix(rel, "../") {
+		return ""
+	}
+	return rel
+}
+
+func openPanel(fsys fs.FS, name string) (fs.File, fs.FileInfo, error) {
+	if fsys == nil {
+		return nil, nil, fs.ErrNotExist
+	}
+	f, err := fsys.Open(name)
+	if err != nil {
+		return nil, nil, err
+	}
+	info, err := f.Stat()
+	if err != nil || info.IsDir() {
+		f.Close()
+		if err == nil {
+			err = fs.ErrNotExist
+		}
+		return nil, nil, err
+	}
+	return f, info, nil
+}
+
+func servePanel(w http.ResponseWriter, r *http.Request, name string, f fs.File, info fs.FileInfo) {
+	if name == "index.html" {
+		w.Header().Set("Cache-Control", "no-cache")
+	} else if strings.HasPrefix(name, "assets/") {
+		w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+	}
+	body, err := panelSeeker(f)
+	if err != nil {
+		plain(w, http.StatusInternalServerError, "Something went wrong.")
+		return
+	}
+	http.ServeContent(w, r, name, info.ModTime(), body)
+}
+
+func panelSeeker(f fs.File) (io.ReadSeeker, error) {
+	if rs, ok := f.(io.ReadSeeker); ok {
+		return rs, nil
+	}
+	b, err := io.ReadAll(f)
+	if err != nil {
+		return nil, err
+	}
+	return bytes.NewReader(b), nil
+}

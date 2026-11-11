@@ -3,6 +3,7 @@ package httpapi
 
 import (
 	"encoding/json"
+	"io/fs"
 	"log"
 	"net/http"
 	"os"
@@ -24,6 +25,7 @@ type Deps struct {
 	Rename    func(oldPath, newPath string) error // nil: os.Rename
 	RemoveAll func(path string) error             // nil: os.RemoveAll
 	Thumbs    interface{ Enqueue(int64) }         // nil: thumbnail generation disabled
+	Panel     fs.FS                               // nil, or an FS with no index.html: panel is not built in
 }
 
 type server struct {
@@ -84,7 +86,24 @@ func New(d Deps) http.Handler {
 	mux.HandleFunc("GET /i/{name}", s.serveFile) // GET also matches HEAD
 	mux.HandleFunc("POST /i/{name}", s.unlockFile)
 	mux.HandleFunc("GET /raw/{name}", s.serveRaw)
-	return mux
+	mux.HandleFunc("/api/", s.apiNotFound) // unknown /api paths stay JSON, not the panel
+	// "GET /" conflicts with the method-agnostic "/api/" subtree, so the panel
+	// is a wrapper. GET and HEAD only; /api, /i, /raw and /healthz stay on mux.
+	return panelFallback{mux: mux, srv: s}
+}
+
+// panelFallback serves the embedded panel for GET and HEAD that are not API or file routes.
+type panelFallback struct {
+	mux http.Handler
+	srv *server
+}
+
+func (p panelFallback) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if (r.Method == http.MethodGet || r.Method == http.MethodHead) && !panelExcluded(r.URL.Path) {
+		p.srv.panel(w, r)
+		return
+	}
+	p.mux.ServeHTTP(w, r)
 }
 
 // healthz covers the database and the data folder (spec §13).

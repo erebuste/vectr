@@ -108,12 +108,25 @@ func TestServeUnknown(t *testing.T) {
 func TestServeTraversal(t *testing.T) {
 	env := testutil.New(t)
 	upload(t, env, "shot.png", pngBytes, nil)
-	// The router cleans the first two (redirect, then no route); the third reaches the handler
-	// as a name that is not in the database.
-	for _, p := range []string{"/i/..%2f..%2fetc%2fpasswd", "/i/%2e%2e", "/i/..%5c..%5cfiles"} {
-		if res := env.Get(t, p, nil); res.StatusCode != 404 {
-			t.Errorf("%s: status %d", p, res.StatusCode)
+	// The router cleans the first two and redirects. Do not follow: once the panel
+	// serves /, a followed redirect is 200 index.html. A 404, or a 3xx whose
+	// Location is not under /i/, is fine. %5c is not cleaned that way; the handler
+	// sees a name that is not in the database.
+	c := noRedirect(env)
+	for _, p := range []string{"/i/..%2f..%2fetc%2fpasswd", "/i/%2e%2e"} {
+		res := send(t, c, http.MethodGet, env.URL+p, nil, nil)
+		if res.StatusCode == http.StatusOK {
+			t.Errorf("%s: status 200 body %q", p, readBody(t, res))
+			continue
 		}
+		if res.StatusCode >= 300 && res.StatusCode < 400 {
+			if loc := res.Header.Get("Location"); strings.Contains(loc, "/i/") {
+				t.Errorf("%s: redirect Location %q", p, loc)
+			}
+		}
+	}
+	if res := env.Get(t, "/i/..%5c..%5cfiles", nil); res.StatusCode != 404 {
+		t.Errorf("/i/..%%5c..%%5cfiles: status %d", res.StatusCode)
 	}
 }
 
