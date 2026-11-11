@@ -198,7 +198,7 @@ func importOne(ctx context.Context, o Options, root *os.Root, zf ziplineFile) (r
 	if restore {
 		return withSizeNote(r, size, zf.Size), nil
 	}
-	mt, err := httpapi.DetectMime(tmp, zf.Name)
+	mt, err := httpapi.DetectMime(tmp, zf.Name, true)
 	if err == nil {
 		nf := store.NewFile{UserID: o.UserID, Name: zf.Name, Mime: mt, Kind: httpapi.KindOf(mt, zf.Name), Size: size,
 			PasswordHash: zf.Password, MaxViews: zf.MaxViews, ExpiresAt: zf.DeletesAt, CreatedAt: &zf.CreatedAt,

@@ -46,6 +46,10 @@ func (s *server) startUpload(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	if msg := disabledExt(in.Filename, settings.DisabledExt); msg != "" {
+		writeError(w, http.StatusBadRequest, msg)
+		return
+	}
 	if in.Size > limit {
 		tooBig(w, limit)
 		return

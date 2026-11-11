@@ -18,6 +18,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/tagged/vectr/internal/gps"
 	"github.com/tagged/vectr/internal/storage"
 	"github.com/tagged/vectr/internal/store"
 )
@@ -155,6 +156,10 @@ func (s *server) upload(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "No file was sent.")
 		return
 	}
+	if msg := disabledExt(part.FileName(), settings.DisabledExt); msg != "" {
+		writeError(w, http.StatusBadRequest, msg)
+		return
+	}
 	tmp, n, err := s.Storage.SaveTemp(part, limit)
 	if errors.Is(err, storage.ErrTooBig) {
 		tooBig(w, limit)
@@ -225,12 +230,18 @@ func (s *server) finalize(ctx context.Context, user store.User, tmpPath, origina
 		return store.File{}, err
 	}
 	ext := fileExt(originalName)
-	mt, err := DetectMime(tmpPath, originalName)
+	mt, err := DetectMime(tmpPath, originalName, st.AssumeMime)
 	if err != nil {
 		return fail(err)
 	}
+	kind := KindOf(mt, originalName)
+	if st.StripGPS && kind == "image" {
+		if _, err := gps.Strip(tmpPath); err != nil { // the file is stored as uploaded
+			s.Logger.Printf("upload: remove GPS from %q: %v", originalName, err)
+		}
+	}
 	now := s.Now()
-	nf := store.NewFile{UserID: user.ID, OriginalName: originalName, Mime: mt, Kind: KindOf(mt, originalName),
+	nf := store.NewFile{UserID: user.ID, OriginalName: originalName, Mime: mt, Kind: kind,
 		Size: size, MaxViews: opts.MaxViews, CreatedAt: &now}
 	if opts.Expires != nil {
 		t := now.Add(*opts.Expires)
@@ -281,14 +292,35 @@ func fileExt(name string) string {
 	return ""
 }
 
-// DetectMime is the MIME type for name's extension, else sniffed from the file at path.
-func DetectMime(path, name string) (string, error) {
+// DetectMime is the file's MIME type. With assumeMime (the "Assume MIME types" setting) name's
+// extension wins and the content at path is sniffed only when the extension says nothing;
+// without it the content wins and the extension is used only when the content is not recognised.
+func DetectMime(path, name string, assumeMime bool) (string, error) {
+	var byExt string
 	if ext := fileExt(name); ext != "" {
-		if mt := mime.TypeByExtension(ext); mt != "" {
-			return mt, nil
+		byExt = mime.TypeByExtension(ext)
+	}
+	if assumeMime && byExt != "" {
+		return byExt, nil
+	}
+	sniffed, err := sniff(path)
+	if err == nil && sniffed == "application/octet-stream" && byExt != "" {
+		return byExt, nil
+	}
+	return sniffed, err
+}
+
+// disabledExt is the refusal for a name ending in one of the server's disabled extensions
+// (case ignored, as are spaces and a leading dot in the list), else "".
+func disabledExt(name string, list []string) string {
+	name = strings.ToLower(name)
+	for _, ext := range list {
+		ext = strings.TrimPrefix(strings.ToLower(strings.TrimSpace(ext)), ".")
+		if ext != "" && strings.HasSuffix(name, "."+ext) {
+			return "Files ending in ." + ext + " are not allowed on this server."
 		}
 	}
-	return sniff(path)
+	return ""
 }
 
 // sniff detects the MIME type from the first 512 bytes; the client's Content-Type is never used.
