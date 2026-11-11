@@ -2,8 +2,13 @@ package store
 
 import (
 	"context"
+	"encoding/base64"
+	"encoding/json"
 	"errors"
+	"fmt"
+	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -107,4 +112,180 @@ func (s *Store) DeadFiles(ctx context.Context, now time.Time) ([]File, error) {
 		return nil, err
 	}
 	return pgx.CollectRows(rows, func(r pgx.CollectableRow) (File, error) { return scanFile(r) })
+}
+
+type FileQuery struct {
+	UserID        int64
+	Kind, Sort, Q string
+	Before        *time.Time
+	Cursor        string
+	Limit         int
+}
+
+type Group struct {
+	Key   *string `json:"key"`
+	Count int     `json:"count"`
+}
+
+var ErrInvalidCursor = errors.New("The cursor is not valid.")
+
+type fileCursor struct {
+	Sort        string    `json:"sort"`
+	CreatedAt   time.Time `json:"createdAt"`
+	ID          int64     `json:"id"`
+	Application *string   `json:"application"`
+}
+
+func decodeFileCursor(encoded, sort string) (fileCursor, error) {
+	var c fileCursor
+	data, err := base64.RawURLEncoding.Strict().DecodeString(encoded)
+	if err != nil || !utf8.Valid(data) || json.Unmarshal(data, &c) != nil || c.Sort != sort || c.ID <= 0 || c.CreatedAt.IsZero() {
+		return fileCursor{}, ErrInvalidCursor
+	}
+	// A missing application is not a null sort key. Require the complete cursor schema.
+	var fields map[string]json.RawMessage
+	if json.Unmarshal(data, &fields) != nil || len(fields) != 4 || fields["application"] == nil {
+		return fileCursor{}, ErrInvalidCursor
+	}
+	if c.Application != nil && strings.ContainsRune(*c.Application, 0) {
+		return fileCursor{}, ErrInvalidCursor
+	}
+	return c, nil
+}
+
+// fileWhere keeps ownership and literal substring search identical for lists, counts and groups.
+func fileWhere(userID int64, kind, q string) (string, []any) {
+	where, args := "user_id = $1", []any{userID}
+	if kind != "" {
+		args = append(args, kind)
+		where += fmt.Sprintf(" AND kind = $%d", len(args))
+	}
+	if q != "" {
+		pattern := "%" + strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(q) + "%"
+		args = append(args, pattern)
+		where += fmt.Sprintf(` AND (name ILIKE $%d ESCAPE '\' OR original_name ILIKE $%d ESCAPE '\')`, len(args), len(args))
+	}
+	return where, args
+}
+
+// ListFiles uses a lookahead row to return a cursor only when another page exists.
+func (s *Store) ListFiles(ctx context.Context, q FileQuery) ([]File, string, error) {
+	if q.Sort == "" {
+		q.Sort = "date"
+	}
+	if q.Sort != "date" && q.Sort != "application" {
+		return nil, "", errors.New("unknown file sort")
+	}
+	if q.Sort == "application" && q.Before != nil {
+		return nil, "", errors.New("before requires date sort")
+	}
+	if q.Limit == 0 {
+		q.Limit = 60
+	}
+	if q.Limit < 1 {
+		q.Limit = 1
+	}
+	if q.Limit > 200 {
+		q.Limit = 200
+	}
+	where, args := fileWhere(q.UserID, q.Kind, q.Q)
+	if q.Before != nil {
+		args = append(args, *q.Before)
+		where += fmt.Sprintf(" AND created_at < $%d", len(args))
+	}
+	if q.Cursor != "" {
+		c, err := decodeFileCursor(q.Cursor, q.Sort)
+		if err != nil {
+			return nil, "", err
+		}
+		args = append(args, c.CreatedAt, c.ID)
+		older := fmt.Sprintf("(created_at, id) < ($%d, $%d)", len(args)-1, len(args))
+		if q.Sort == "date" {
+			where += " AND " + older
+		} else if c.Application == nil {
+			// Once inside NULLS LAST, only older rows in the null partition follow.
+			where += " AND application IS NULL AND " + older
+		} else {
+			args = append(args, *c.Application)
+			where += fmt.Sprintf(" AND (application > $%d OR application IS NULL OR (application = $%d AND %s))", len(args), len(args), older)
+		}
+	}
+	order := "created_at DESC, id DESC"
+	if q.Sort == "application" {
+		order = "application ASC NULLS LAST, " + order
+	}
+	args = append(args, q.Limit+1)
+	rows, err := s.Pool.Query(ctx, "SELECT "+fileCols+" FROM files WHERE "+where+" ORDER BY "+order+fmt.Sprintf(" LIMIT $%d", len(args)), args...)
+	if err != nil {
+		return nil, "", err
+	}
+	files, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (File, error) { return scanFile(r) })
+	if err != nil {
+		return nil, "", err
+	}
+	next := ""
+	if len(files) > q.Limit {
+		files = files[:q.Limit]
+		last := files[len(files)-1]
+		data, err := json.Marshal(fileCursor{Sort: q.Sort, CreatedAt: last.CreatedAt, ID: last.ID, Application: last.Application})
+		if err != nil {
+			return nil, "", err
+		}
+		next = base64.RawURLEncoding.EncodeToString(data)
+	}
+	return files, next, nil
+}
+
+func (s *Store) CountByKind(ctx context.Context, userID int64, q string) (map[string]int, error) {
+	counts := map[string]int{"all": 0, "image": 0, "gif": 0, "video": 0, "text": 0, "other": 0}
+	where, args := fileWhere(userID, "", q)
+	rows, err := s.Pool.Query(ctx, "SELECT kind, count(*) FROM files WHERE "+where+" GROUP BY kind", args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var kind string
+		var count int
+		if err := rows.Scan(&kind, &count); err != nil {
+			return nil, err
+		}
+		counts[kind] = count
+		counts["all"] += count
+	}
+	return counts, rows.Err()
+}
+
+func (s *Store) GroupFiles(ctx context.Context, userID int64, by, kind, q, tz string) ([]Group, error) {
+	where, args := fileWhere(userID, kind, q)
+	key := "application"
+	if by != "application" {
+		var format string
+		switch by {
+		case "week":
+			format = "YYYY-MM-DD"
+		case "month":
+			format = "YYYY-MM"
+		case "year":
+			format = "YYYY"
+		default:
+			return nil, errors.New("unknown file grouping")
+		}
+		args = append(args, tz)
+		// by and format are allowlisted above; the zone remains a bound value.
+		key = fmt.Sprintf("to_char(date_trunc('%s', created_at AT TIME ZONE $%d), '%s')", by, len(args), format)
+	}
+	order := "key DESC"
+	if by == "application" {
+		order = "key ASC NULLS LAST"
+	}
+	rows, err := s.Pool.Query(ctx, "SELECT "+key+" AS key, count(*) FROM files WHERE "+where+" GROUP BY 1 ORDER BY "+order, args...)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, func(r pgx.CollectableRow) (Group, error) {
+		var g Group
+		err := r.Scan(&g.Key, &g.Count)
+		return g, err
+	})
 }

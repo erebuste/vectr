@@ -62,6 +62,10 @@ func New(d Deps) http.Handler {
 	mux.HandleFunc("PUT /api/uploads/{id}/{index}", s.requireUploader(s.putPiece))
 	mux.HandleFunc("GET /api/uploads/{id}", s.requireUploader(s.uploadStatus))
 	mux.HandleFunc("POST /api/uploads/{id}/complete", s.requireUploader(s.completeUpload))
+	mux.HandleFunc("GET /api/files", s.requireUser(s.listFiles))
+	mux.HandleFunc("GET /api/files/counts", s.requireUser(s.fileCounts))
+	mux.HandleFunc("GET /api/files/groups", s.requireUser(s.fileGroups))
+	mux.HandleFunc("DELETE /api/files/{name}", s.requireUser(s.deleteFile))
 	mux.HandleFunc("GET /api/files/{name}/thumb", s.requireUser(s.serveThumb))
 	mux.HandleFunc("GET /api/files/{name}/preview", s.requireUser(s.servePreview))
 	mux.HandleFunc("GET /i/{name}", s.serveFile) // GET also matches HEAD
