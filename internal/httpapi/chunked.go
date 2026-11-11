@@ -266,7 +266,7 @@ func (s *server) completeUpload(w http.ResponseWriter, r *http.Request) {
 		s.saveFailed(w, "join pieces", err)
 		return
 	}
-	f, err := s.finalize(ctx, userFrom(r), tmp, u.Filename, u.Size, opts)
+	f, err := s.finalize(ctx, userFrom(r), tmp, u.Filename, u.Size, opts, settings)
 	if err != nil {
 		s.saveFailed(w, "finalize", err)
 		return

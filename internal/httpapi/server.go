@@ -24,7 +24,7 @@ type Deps struct {
 	Config    config.Config
 	Now       func() time.Time
 	Logger    *log.Logger                         // nil: log.Default()
-	NewName   func() string                       // nil: 8 random characters from [A-Za-z0-9]
+	NewName   func() string                       // nil: RandomLength random characters from [A-Za-z0-9]
 	Rename    func(oldPath, newPath string) error // nil: os.Rename
 	RemoveAll func(path string) error             // nil: os.RemoveAll
 	Thumbs    interface{ Enqueue(int64) }         // nil: thumbnail generation disabled
@@ -47,9 +47,6 @@ func New(d Deps) http.Handler {
 	}
 	if d.Logger == nil {
 		d.Logger = log.Default()
-	}
-	if d.NewName == nil {
-		d.NewName = randomName
 	}
 	if d.Rename == nil {
 		d.Rename = os.Rename

@@ -38,15 +38,15 @@ type UploadOptions struct {
 
 const nameAlphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"
 
-// randomName is 8 characters uniform over [A-Za-z0-9]: bytes >= 248 (= 4*62) are dropped so
+// randomName is n characters uniform over [A-Za-z0-9]: bytes >= 248 (= 4*62) are dropped so
 // the modulo has no bias.
-func randomName() string {
-	name := make([]byte, 0, 8)
+func randomName(n int) string {
+	name := make([]byte, 0, n)
 	buf := make([]byte, 16)
-	for len(name) < 8 {
+	for len(name) < n {
 		rand.Read(buf) // never fails (Go 1.24+)
 		for _, b := range buf {
-			if b < 248 && len(name) < 8 {
+			if b < 248 && len(name) < n {
 				name = append(name, nameAlphabet[b%62])
 			}
 		}
@@ -164,7 +164,7 @@ func (s *server) upload(w http.ResponseWriter, r *http.Request) {
 		s.saveFailed(w, "save", err)
 		return
 	}
-	f, err := s.finalize(ctx, userFrom(r), tmp, part.FileName(), n, opts)
+	f, err := s.finalize(ctx, userFrom(r), tmp, part.FileName(), n, opts, settings)
 	if err != nil {
 		s.saveFailed(w, "finalize", err)
 		return
@@ -214,10 +214,11 @@ func (s *server) saveFailed(w http.ResponseWriter, what string, err error) {
 var extRe = regexp.MustCompile(`^[a-z0-9]{1,10}$`)
 
 // finalize is the one place a stored upload (tmpPath, already in TmpDir) becomes a file: it
-// picks the extension and MIME type, inserts the row under a fresh random name and moves the
-// file into place. On any error the temp file is removed and no row remains.
+// picks the extension and MIME type, inserts the row under a name in opts.NameFormat (st is
+// the request's settings snapshot) and moves the file into place. On any error the temp file
+// is removed and no row remains.
 func (s *server) finalize(ctx context.Context, user store.User, tmpPath, originalName string, size int64,
-	opts UploadOptions) (store.File, error) {
+	opts UploadOptions, st store.ServerSettings) (store.File, error) {
 	ctx = context.WithoutCancel(ctx) // the bytes are on disk: a client hanging up must not strand a row
 	fail := func(err error) (store.File, error) {
 		os.Remove(tmpPath)
@@ -249,8 +250,8 @@ func (s *server) finalize(ctx context.Context, user store.User, tmpPath, origina
 		nf.Application = &opts.Application
 	}
 	var f store.File
-	for try := 0; try < 5; try++ {
-		nf.Name = s.NewName() + ext
+	for try := 0; try < 10; try++ {
+		nf.Name = s.candidateName(opts.NameFormat, originalName, ext, try, st)
 		if f, err = s.Store.InsertFile(ctx, nf); !errors.Is(err, store.ErrTaken) {
 			break
 		}
