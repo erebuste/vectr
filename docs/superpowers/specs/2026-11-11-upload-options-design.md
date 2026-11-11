@@ -1,6 +1,6 @@
 # Vectr — more upload options (design)
 
-Date: 2026-11-11. Status: draft, awaiting the owner's approval.
+Date: 2026-11-11. Status: approved by the owner 2026-11-11.
 Builds on: `docs/superpowers/specs/2026-11-10-vectr-design.md` (the "main design"), implemented on branch `build/v1`.
 
 Every statement is the owner's decision unless marked **(call)**, meaning the assistant chose it.
