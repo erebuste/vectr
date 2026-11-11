@@ -14,6 +14,7 @@ import (
 	"github.com/tagged/vectr/internal/config"
 	"github.com/tagged/vectr/internal/db"
 	"github.com/tagged/vectr/internal/httpapi"
+	"github.com/tagged/vectr/internal/janitor"
 	"github.com/tagged/vectr/internal/storage"
 	"github.com/tagged/vectr/internal/store"
 )
@@ -70,6 +71,7 @@ func serve() error {
 		Handler:           httpapi.New(httpapi.Deps{Store: users, Storage: st, Config: cfg}),
 		ReadHeaderTimeout: 30 * time.Second,
 	}
+	go janitor.Run(ctx, users, st, time.Minute)
 	fmt.Fprintln(os.Stderr, "vectr: listening on", ln.Addr())
 	return srv.Serve(ln)
 }

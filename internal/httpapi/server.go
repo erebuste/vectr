@@ -26,7 +26,8 @@ type Deps struct {
 
 type server struct {
 	Deps
-	throttle *Throttle
+	throttle       *Throttle // sign-in
+	unlockThrottle *Throttle // password-protected files
 }
 
 func New(d Deps) http.Handler {
@@ -42,7 +43,7 @@ func New(d Deps) http.Handler {
 	if d.Rename == nil {
 		d.Rename = os.Rename
 	}
-	s := &server{Deps: d, throttle: NewThrottle(d.Now)}
+	s := &server{Deps: d, throttle: NewThrottle(d.Now), unlockThrottle: NewThrottle(d.Now)}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", s.healthz)
 	mux.HandleFunc("POST /api/login", requireXHR(s.login))
@@ -51,6 +52,8 @@ func New(d Deps) http.Handler {
 	mux.HandleFunc("POST /api/me/password", s.requireUser(s.changePassword))
 	mux.HandleFunc("POST /api/me/token", s.requireUser(s.regenerateToken))
 	mux.HandleFunc("POST /api/upload", s.requireUploader(s.upload))
+	mux.HandleFunc("GET /i/{name}", s.serveFile) // GET also matches HEAD
+	mux.HandleFunc("POST /i/{name}", s.unlockFile)
 	return mux
 }
 

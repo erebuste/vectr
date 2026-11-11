@@ -74,3 +74,34 @@ func (s *Store) DeleteFile(ctx context.Context, id int64) error {
 	_, err := s.Pool.Exec(ctx, "DELETE FROM files WHERE id = $1", id)
 	return err
 }
+
+// CountView adds one view unless the limit is reached; ok is false when no row changed.
+func (s *Store) CountView(ctx context.Context, id int64) (ok bool, err error) {
+	tag, err := s.Pool.Exec(ctx, `UPDATE files SET views = views + 1
+		WHERE id = $1 AND (max_views IS NULL OR views < max_views)`, id)
+	return tag.RowsAffected() > 0, err
+}
+
+// DeadFiles are files that expired by now or whose views are used up.
+func (s *Store) DeadFiles(ctx context.Context, now time.Time) ([]File, error) {
+	rows, err := s.Pool.Query(ctx, "SELECT "+fileCols+` FROM files
+		WHERE expires_at <= $1 OR (max_views IS NOT NULL AND views >= max_views)`, now)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, func(r pgx.CollectableRow) (File, error) { return scanFile(r) })
+}
+
+// StaleUploads are the ids of split uploads started before olderThan.
+func (s *Store) StaleUploads(ctx context.Context, olderThan time.Time) ([]string, error) {
+	rows, err := s.Pool.Query(ctx, "SELECT id::text FROM uploads WHERE created_at < $1", olderThan)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, pgx.RowTo[string])
+}
+
+func (s *Store) DeleteUpload(ctx context.Context, id string) error {
+	_, err := s.Pool.Exec(ctx, "DELETE FROM uploads WHERE id = $1", id)
+	return err
+}

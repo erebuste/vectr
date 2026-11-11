@@ -1,0 +1,288 @@
+package httpapi_test
+
+import (
+	"io"
+	"net/http"
+	"net/url"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/tagged/vectr/internal/testutil"
+)
+
+// linkPath is the path part of the upload reply's url.
+func linkPath(t *testing.T, reply map[string]any) string {
+	t.Helper()
+	raw, _ := reply["url"].(string)
+	u, err := url.Parse(raw)
+	if err != nil || u.Path == "" {
+		t.Fatalf("reply %v has no usable url", reply)
+	}
+	return u.EscapedPath()
+}
+
+func upload(t *testing.T, env *testutil.Env, filename string, body []byte, headers map[string]string) string {
+	t.Helper()
+	status, reply := env.Upload(t, env.AdminToken, filename, body, headers)
+	if status != 200 {
+		t.Fatalf("upload %s: status %d %v", filename, status, reply)
+	}
+	return linkPath(t, reply)
+}
+
+func readBody(t *testing.T, res *http.Response) string {
+	t.Helper()
+	b, err := io.ReadAll(res.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(b)
+}
+
+// noRedirect is env's client without cookie jar or redirect following.
+func noRedirect(env *testutil.Env) *http.Client {
+	return &http.Client{Transport: env.Client.Transport,
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+}
+
+func send(t *testing.T, c *http.Client, method, target string, body io.Reader, headers map[string]string) *http.Response {
+	t.Helper()
+	req, err := http.NewRequest(method, target, body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for k, v := range headers {
+		req.Header.Set(k, v)
+	}
+	res, err := c.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { res.Body.Close() })
+	return res
+}
+
+func wantNotFound(t *testing.T, res *http.Response) {
+	t.Helper()
+	if body := readBody(t, res); res.StatusCode != 404 || body != "Not found." {
+		t.Fatalf("status %d body %q, want 404 Not found.", res.StatusCode, body)
+	}
+}
+
+func wantFileHeaders(t *testing.T, res *http.Response) {
+	t.Helper()
+	if v := res.Header.Get("X-Content-Type-Options"); v != "nosniff" {
+		t.Errorf("X-Content-Type-Options %q", v)
+	}
+	if v := res.Header.Get("Content-Security-Policy"); v != "sandbox" {
+		t.Errorf("Content-Security-Policy %q", v)
+	}
+}
+
+func TestServeImage(t *testing.T) {
+	env := testutil.New(t)
+	path := upload(t, env, "shot.png", pngBytes, nil)
+	res := env.Get(t, path, nil)
+	if body := readBody(t, res); res.StatusCode != 200 || body != string(pngBytes) {
+		t.Fatalf("status %d body %q", res.StatusCode, body)
+	}
+	if ct := res.Header.Get("Content-Type"); ct != "image/png" {
+		t.Errorf("Content-Type %q", ct)
+	}
+	wantFileHeaders(t, res)
+	if cc := res.Header.Get("Cache-Control"); cc != "public, max-age=31536000, immutable" {
+		t.Errorf("Cache-Control %q", cc)
+	}
+	if res.Header.Get("Last-Modified") == "" {
+		t.Error("no Last-Modified")
+	}
+}
+
+func TestServeUnknown(t *testing.T) {
+	env := testutil.New(t)
+	wantNotFound(t, env.Get(t, "/i/nope.png", nil))
+}
+
+func TestServeTraversal(t *testing.T) {
+	env := testutil.New(t)
+	upload(t, env, "shot.png", pngBytes, nil)
+	// The router cleans the first two (redirect, then no route); the third reaches the handler
+	// as a name that is not in the database.
+	for _, p := range []string{"/i/..%2f..%2fetc%2fpasswd", "/i/%2e%2e", "/i/..%5c..%5cfiles"} {
+		if res := env.Get(t, p, nil); res.StatusCode != 404 {
+			t.Errorf("%s: status %d", p, res.StatusCode)
+		}
+	}
+}
+
+func TestServeOddNames(t *testing.T) {
+	env := testutil.New(t)
+	for _, name := range []string{"README", "A.PNG", "a.tar.gz", "снимок.png", "x.abcdefghijk", "x.abcdefghij"} {
+		body := []byte("bytes of " + name)
+		path := upload(t, env, name, body, nil)
+		if res := env.Get(t, path, nil); res.StatusCode != 200 || readBody(t, res) != string(body) {
+			t.Errorf("%s (%s): status %d", name, path, res.StatusCode)
+		}
+	}
+}
+
+func TestServeRange(t *testing.T) {
+	env := testutil.New(t)
+	path := upload(t, env, "data.bin", []byte("0123456789"), nil)
+	res := env.Get(t, path, map[string]string{"Range": "bytes=2-5"})
+	if body := readBody(t, res); res.StatusCode != 206 || body != "2345" {
+		t.Fatalf("status %d body %q", res.StatusCode, body)
+	}
+	if v := res.Header.Get("Accept-Ranges"); v != "bytes" {
+		t.Errorf("Accept-Ranges %q", v)
+	}
+}
+
+func TestHTMLAndSVGCannotRun(t *testing.T) {
+	env := testutil.New(t)
+	evil := []byte(`<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>`)
+	for _, name := range []string{"evil.svg", "evil.bin", "evil.html"} {
+		res := env.Get(t, upload(t, env, name, evil, nil), nil)
+		if res.StatusCode != 200 {
+			t.Fatalf("%s: status %d", name, res.StatusCode)
+		}
+		wantFileHeaders(t, res)
+	}
+}
+
+func TestViewCounting(t *testing.T) {
+	env := testutil.New(t)
+	path := upload(t, env, "data.bin", []byte("0123456789"), nil)
+	name := strings.TrimPrefix(path, "/i/")
+	steps := []struct {
+		method, rng string
+		views       int
+	}{
+		{"GET", "", 1},
+		{"GET", "bytes=0-", 2},
+		{"GET", "bytes=5-", 2},
+		{"HEAD", "", 2},
+	}
+	for _, s := range steps {
+		h := map[string]string{}
+		if s.rng != "" {
+			h["Range"] = s.rng
+		}
+		res := send(t, env.Client, s.method, env.URL+path, nil, h)
+		if res.StatusCode >= 300 {
+			t.Fatalf("%s %s: status %d", s.method, s.rng, res.StatusCode)
+		}
+		if f := fileRow(t, env, name); f.Views != s.views {
+			t.Fatalf("after %s %q: views %d, want %d", s.method, s.rng, f.Views, s.views)
+		}
+	}
+}
+
+func TestMaxViews(t *testing.T) {
+	env := testutil.New(t)
+	path := upload(t, env, "shot.png", pngBytes, map[string]string{"X-Vectr-Max-Views": "2"})
+	for i := 0; i < 2; i++ {
+		if res := env.Get(t, path, nil); res.StatusCode != 200 {
+			t.Fatalf("view %d: status %d", i+1, res.StatusCode)
+		}
+	}
+	wantNotFound(t, env.Get(t, path, nil))
+}
+
+func TestExpiry(t *testing.T) {
+	env := testutil.New(t)
+	path := upload(t, env, "shot.png", pngBytes, map[string]string{"X-Vectr-Expires": "1h"})
+	if res := env.Get(t, path, nil); res.StatusCode != 200 {
+		t.Fatalf("status %d", res.StatusCode)
+	}
+	env.Clock.Advance(2 * time.Hour)
+	wantNotFound(t, env.Get(t, path, nil))
+}
+
+func postPassword(t *testing.T, env *testutil.Env, path, password string) *http.Response {
+	t.Helper()
+	return send(t, noRedirect(env), "POST", env.URL+path, strings.NewReader(url.Values{"password": {password}}.Encode()),
+		map[string]string{"Content-Type": "application/x-www-form-urlencoded"})
+}
+
+func TestPasswordFlow(t *testing.T) {
+	env := testutil.New(t)
+	path := upload(t, env, "shot.png", pngBytes, map[string]string{"X-Vectr-Password": "hunter22"})
+	name := strings.TrimPrefix(path, "/i/")
+
+	res := env.Get(t, path, nil)
+	if body := readBody(t, res); res.StatusCode != 200 || !strings.Contains(body, "<form") {
+		t.Fatalf("status %d body %q", res.StatusCode, body)
+	}
+	if ct := res.Header.Get("Content-Type"); !strings.HasPrefix(ct, "text/html") {
+		t.Errorf("Content-Type %q", ct)
+	}
+	if f := fileRow(t, env, name); f.Views != 0 {
+		t.Errorf("password page counted a view: %d", f.Views)
+	}
+
+	res = postPassword(t, env, path, "wrong")
+	if body := readBody(t, res); res.StatusCode != 401 || !strings.Contains(body, "Wrong password.") {
+		t.Fatalf("wrong: status %d body %q", res.StatusCode, body)
+	}
+
+	res = postPassword(t, env, path, "hunter22")
+	if res.StatusCode != 303 || res.Header.Get("Location") != path {
+		t.Fatalf("right: status %d Location %q", res.StatusCode, res.Header.Get("Location"))
+	}
+	var unlock *http.Cookie
+	for _, c := range res.Cookies() {
+		if c.Name == "vu_"+name {
+			unlock = c
+		}
+	}
+	if unlock == nil || unlock.MaxAge != 3600 || unlock.Path != path || !unlock.HttpOnly || !unlock.Secure {
+		t.Fatalf("cookie %+v", unlock)
+	}
+
+	res = send(t, env.Client, "GET", env.URL+path, nil, map[string]string{"Cookie": unlock.Name + "=" + unlock.Value})
+	if body := readBody(t, res); res.StatusCode != 200 || body != string(pngBytes) {
+		t.Fatalf("with cookie: status %d body %q", res.StatusCode, body)
+	}
+	if cc := res.Header.Get("Cache-Control"); cc != "no-store" {
+		t.Errorf("Cache-Control %q", cc)
+	}
+
+	// A forged cookie does not unlock.
+	res = send(t, env.Client, "GET", env.URL+path, nil, map[string]string{"Cookie": unlock.Name + "=00ff"})
+	if body := readBody(t, res); !strings.Contains(body, "<form") {
+		t.Fatalf("forged cookie served %q", body)
+	}
+}
+
+func TestPasswordFormNeedsNoXHRHeader(t *testing.T) {
+	env := testutil.New(t)
+	path := upload(t, env, "shot.png", pngBytes, map[string]string{"X-Vectr-Password": "hunter22"})
+	if res := postPassword(t, env, path, "hunter22"); res.StatusCode != 303 {
+		t.Fatalf("status %d", res.StatusCode)
+	}
+}
+
+func TestPasswordThrottle(t *testing.T) {
+	env := testutil.New(t)
+	path := upload(t, env, "shot.png", pngBytes, map[string]string{"X-Vectr-Password": "hunter22"})
+	for i := 0; i < 5; i++ {
+		if res := postPassword(t, env, path, "wrong"); res.StatusCode != 401 {
+			t.Fatalf("attempt %d: status %d", i+1, res.StatusCode)
+		}
+	}
+	if res := postPassword(t, env, path, "hunter22"); res.StatusCode != 429 {
+		t.Fatalf("6th: status %d", res.StatusCode)
+	}
+}
+
+func TestOptionedFilesNotCached(t *testing.T) {
+	env := testutil.New(t)
+	for _, h := range []map[string]string{{"X-Vectr-Expires": "1h"}, {"X-Vectr-Max-Views": "5"}} {
+		res := env.Get(t, upload(t, env, "shot.png", pngBytes, h), nil)
+		if cc := res.Header.Get("Cache-Control"); res.StatusCode != 200 || cc != "no-store" {
+			t.Errorf("%v: status %d Cache-Control %q", h, res.StatusCode, cc)
+		}
+	}
+}

@@ -86,5 +86,17 @@ func (s *Storage) ThumbPath(name string) string { return filepath.Join(s.Dir, "t
 func (s *Storage) PreviewPath(name string) string {
 	return filepath.Join(s.Dir, "previews", name+".mp4")
 }
+
+// Remove deletes a file, its thumbnail and its preview; missing ones are not an error.
+func (s *Storage) Remove(name string) error {
+	var errs []error
+	for _, p := range []string{s.FilePath(name), s.ThumbPath(name), s.PreviewPath(name)} {
+		if err := os.Remove(p); err != nil && !errors.Is(err, os.ErrNotExist) {
+			errs = append(errs, err)
+		}
+	}
+	return errors.Join(errs...)
+}
+
 func (s *Storage) TmpDir() string             { return filepath.Join(s.Dir, "tmp") }
 func (s *Storage) UploadDir(id string) string { return filepath.Join(s.Dir, "tmp", "uploads", id) }
