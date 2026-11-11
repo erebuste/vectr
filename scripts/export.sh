@@ -36,13 +36,16 @@ cleanup() {
 trap cleanup EXIT
 trap 'exit 130' INT TERM
 
+# A failed query must abort: it must never read as "vectr is stopped".
+running="$(docker compose ps --status running --services)" || { echo "could not ask Docker which services are running; nothing was done" >&2; exit 1; }
+if printf '%s\n' "$running" | grep -qx vectr; then was_running=1; fi
+
 tmp="$(mktemp "$destdir/.vectr-export.XXXXXX")" # created exclusively, mode 600
 work="$(mktemp -d ".export-work.XXXXXX")"
 # Docker wants a native path for the bind mount; Git Bash's `pwd -W` gives one (plain `pwd` elsewhere).
 here="$(pwd -W 2>/dev/null || pwd)"
 
-if docker compose ps --status running --services | grep -qx vectr; then
-	was_running=1
+if [ "$was_running" = 1 ]; then
 	echo "Stopping vectr for the export (it starts again afterwards) ..."
 	docker compose stop vectr >/dev/null
 fi
@@ -56,10 +59,20 @@ docker compose run --rm -T --no-deps -v "$here/$work:/dump:ro" --entrypoint tar 
 	-czf - -C / dump/db.dump data/files data/thumbs data/previews >"$tmp"
 [ -s "$tmp" ] || { echo "the archive is empty" >&2; exit 1; }
 
-mv -n -- "$tmp" "$out"
-if [ -e "$tmp" ]; then # mv -n left it: the destination appeared meanwhile
-	echo "$out appeared while exporting; not overwriting it" >&2
+# Publish with a hard link: it fails if the destination exists in any form, unlike mv -n (which would
+# move the archive inside a directory that appeared meanwhile). Then check that $out really is our file.
+ln_status=0
+ln -- "$tmp" "$out" 2>/dev/null || ln_status=$?
+if [ "$ln_status" -eq 0 ] && [ -f "$out" ] && [ ! -L "$out" ] && [ "$out" -ef "$tmp" ]; then
+	rm -f -- "$tmp"
+	tmp=""
+	echo "Wrote $out"
+else
+	if [ -d "$out" ]; then # ln put a link inside a directory that appeared: take it back out
+		stray="$out/$(basename -- "$tmp")"
+		if [ "$stray" -ef "$tmp" ]; then rm -f -- "$stray"; fi
+	fi
+	echo "Could not publish $out (it appeared meanwhile, or hard links are not available here). The archive is kept as $tmp" >&2
+	tmp="" # keep it
 	exit 1
 fi
-tmp=""
-echo "Wrote $out"
