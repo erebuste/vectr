@@ -5,6 +5,7 @@ import (
 	"net/netip"
 	"regexp"
 	"slices"
+	"strings"
 
 	"github.com/tagged/vectr/internal/store"
 )
@@ -81,6 +82,15 @@ func validateServerSettings(in store.ServerSettings) string {
 	}
 	if !datePattern.MatchString(in.DatePattern) {
 		return "Date pattern must contain only letters, digits, dots, underscores or hyphens."
+	}
+	if len(in.DatePattern) > 64 {
+		return "Date pattern must be at most 64 characters."
+	}
+	if !dateTokens.MatchString(in.DatePattern) {
+		return "Date pattern must contain at least one of YYYY, MM, DD, HH, mm or ss."
+	}
+	if strings.HasPrefix(in.DatePattern, ".") || strings.HasSuffix(in.DatePattern, ".") {
+		return "Date pattern must not start or end with a dot."
 	}
 	if in.WordCount < 1 || in.WordCount > 5 {
 		return "Word count must be between 1 and 5."

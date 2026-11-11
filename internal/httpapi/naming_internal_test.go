@@ -5,6 +5,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/tagged/vectr/internal/store"
 )
 
 func TestFileNameStem(t *testing.T) {
@@ -46,6 +48,22 @@ func TestFormatDate(t *testing.T) {
 	}
 	if got := formatDate(at, "YYYY.MM.DD_HHmmss.x"); got != "2026.11.11_130405.x" {
 		t.Errorf("custom pattern: %q", got)
+	}
+}
+
+// Settings that slipped past validation still never give an unusable name.
+func TestCandidateSafetyNet(t *testing.T) {
+	s := &server{Deps: Deps{Now: time.Now}}
+	random := regexp.MustCompile(`^[A-Za-z0-9]{8}$`)
+	for _, pattern := range []string{".", "..", strings.Repeat("YYYY", 51)} {
+		st := store.DefaultServerSettings()
+		st.DatePattern = pattern
+		if n := s.candidateName("date", "notes", "", 0, st); !random.MatchString(n) {
+			t.Errorf("pattern %q: %q", pattern, n)
+		}
+	}
+	if n := s.candidateName("", "notes", "", 0, store.DefaultServerSettings()); !random.MatchString(n) {
+		t.Errorf("legacy empty format: %q", n)
 	}
 }
 

@@ -21,7 +21,16 @@ var (
 // candidateName is the name to try on attempt try (0 first) for an upload in format (""
 // is random: split uploads started before name formats existed). Random and Gfycat pick
 // anew on each try; date and filename add "-" and 4 random characters after the first.
+// A name that is not a safe file name falls back to random, so naming never fails an upload.
 func (s *server) candidateName(format, original, ext string, try int, st store.ServerSettings) string {
+	name := s.formatName(format, original, ext, try, st)
+	if name == "" || name == "." || name == ".." || strings.ContainsAny(name, `/\`) || len(name) > 200 {
+		return randomName(max(st.RandomLength, 4)) + ext // not the test seam: it may be what gave the bad name
+	}
+	return name
+}
+
+func (s *server) formatName(format, original, ext string, try int, st store.ServerSettings) string {
 	var stem string
 	switch format {
 	case "gfycat":
