@@ -289,3 +289,60 @@ func (s *Store) GroupFiles(ctx context.Context, userID int64, by, kind, q, tz st
 		return g, err
 	})
 }
+
+type FileTypeStats struct {
+	Ext   string `json:"ext"`
+	Files int64  `json:"files"`
+	Bytes int64  `json:"bytes"`
+}
+
+type FileStats struct {
+	Files int64           `json:"files"`
+	Bytes int64           `json:"bytes"`
+	Types []FileTypeStats `json:"types"`
+}
+
+// StatsFor aggregates by the last extension of the stored name in one query.
+// A nil userID includes every user's files.
+func (s *Store) StatsFor(ctx context.Context, userID *int64) (FileStats, error) {
+	stats := FileStats{Types: []FileTypeStats{}}
+	rows, err := s.Pool.Query(ctx, `SELECT
+		CASE WHEN strpos(name, '.') > 0 THEN lower(regexp_replace(name, '^.*\.', '')) ELSE 'none' END AS ext,
+		count(*), sum(size)
+		FROM files WHERE ($1::bigint IS NULL OR user_id = $1)
+		GROUP BY 1 ORDER BY count(*) DESC, ext ASC`, userID)
+	if err != nil {
+		return FileStats{}, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var typ FileTypeStats
+		if err := rows.Scan(&typ.Ext, &typ.Files, &typ.Bytes); err != nil {
+			return FileStats{}, err
+		}
+		stats.Types = append(stats.Types, typ)
+		stats.Files += typ.Files
+		stats.Bytes += typ.Bytes
+	}
+	return stats, rows.Err()
+}
+
+// WalkUserFiles visits rows without buffering the account's files. The database
+// connection remains held until the walk finishes; visit must not query the store.
+func (s *Store) WalkUserFiles(ctx context.Context, userID int64, visit func(File) error) error {
+	rows, err := s.Pool.Query(ctx, "SELECT "+fileCols+" FROM files WHERE user_id = $1 ORDER BY id", userID)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		f, err := scanFile(rows)
+		if err != nil {
+			return err
+		}
+		if err := visit(f); err != nil {
+			return err
+		}
+	}
+	return rows.Err()
+}
