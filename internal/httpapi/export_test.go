@@ -199,16 +199,34 @@ func TestExportReadErrorAborts(t *testing.T) {
 	}
 }
 
-func TestExportRejectsUnsafeStoredName(t *testing.T) {
+// Zipline import keeps names with ':' (legal in a ZIP); names that could escape files/ are skipped,
+// listed in files.json, and never abort the export.
+func TestExportSkipsUnsafeStoredNames(t *testing.T) {
 	e := testutil.New(t)
-	insertStatsFile(t, e, "admin", "../outside", 1)
-	c := e.Login(t, "admin", "admin-password")
-	r, err := c.Get(e.URL + "/api/export")
-	if err == nil {
-		defer r.Body.Close()
-		b, _ := io.ReadAll(r.Body)
-		if _, zipErr := zip.NewReader(bytes.NewReader(b), int64(len(b))); zipErr == nil {
-			t.Fatal("unsafe stored name produced a completed archive")
+	insertExportFile(t, e, "admin", "shot 12:30.png", "colon", nil)
+	for _, name := range []string{"../outside", `a\b`, ".."} {
+		insertStatsFile(t, e, "admin", name, 1)
+	}
+	_, entries := readExport(t, e.Login(t, "admin", "admin-password"), e.URL+"/api/export")
+	if len(entries) != 2 || string(entries["files/shot 12:30.png"]) != "colon" {
+		t.Fatalf("entries %v", entries)
+	}
+	var metadata []map[string]any
+	if err := json.Unmarshal(entries["files.json"], &metadata); err != nil {
+		t.Fatal(err)
+	}
+	if len(metadata) != 4 {
+		t.Fatalf("metadata %v", metadata)
+	}
+	for _, m := range metadata {
+		if m["name"] == "shot 12:30.png" {
+			if _, exists := m["missing"]; exists {
+				t.Fatalf("colon name marked missing: %v", m)
+			}
+			continue
+		}
+		if m["missing"] != true || m["skipped"] != "name is not safe in a zip" {
+			t.Fatalf("unsafe name not skipped: %v", m)
 		}
 	}
 }

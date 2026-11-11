@@ -30,7 +30,8 @@ func TestHealthzFailsWhenDataDirGone(t *testing.T) {
 		t.Fatal(err)
 	}
 	res := env.Get(t, "/healthz", nil)
-	if res.StatusCode != http.StatusServiceUnavailable {
-		t.Fatalf("status %d, want 503", res.StatusCode)
+	body, _ := io.ReadAll(res.Body)
+	if res.StatusCode != http.StatusServiceUnavailable || strings.TrimSpace(string(body)) != `{"ok":false}` {
+		t.Fatalf("status %d body %q, want 503 {\"ok\":false}", res.StatusCode, body)
 	}
 }

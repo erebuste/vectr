@@ -47,6 +47,13 @@ function extensionOf(name: string): string {
   return name.slice(dot + 1).toUpperCase()
 }
 
+// GIF hover uses the owner-only /raw route: the public link would count a view and may be locked.
+export function tileImageSrc(file: PanelFile, hover: boolean): string | null {
+  const base = `/api/files/${encodeURIComponent(file.name)}`
+  if (hover && file.kind === "gif") return `${base}/raw`
+  return file.thumb ? `${base}/thumb` : null
+}
+
 function Placeholder({ kind, name }: { kind: string; name: string }) {
   if (kind === "text") {
     return (
@@ -83,8 +90,7 @@ export function FileTile({
   const [deleteError, setDeleteError] = useState("")
   const label = file.originalName !== "" ? file.originalName : file.name
   const line = subtitle === "date" ? relativeDate(file.createdAt, new Date(), tz) : (file.application ?? "Unknown")
-  const gifHover = hover && file.kind === "gif"
-  const imageSrc = gifHover ? file.url : file.thumb ? `/api/files/${encodeURIComponent(file.name)}/thumb` : null
+  const imageSrc = tileImageSrc(file, hover)
 
   useEffect(() => {
     return () => {

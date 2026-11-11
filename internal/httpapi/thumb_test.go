@@ -211,3 +211,37 @@ func TestSplitUploadThenThumb(t *testing.T) {
 	}
 	getAs(t, env.Login(t, "admin", "admin-password"), env.URL+"/api/files/"+name+"/thumb", 200)
 }
+
+// The panel's GIF hover uses /raw: it must not spend views or stop at the password page.
+func TestOwnerRawSkipsViewsAndPassword(t *testing.T) {
+	env := testutil.New(t)
+	token := env.NewUser(t, "alice")
+	env.NewUser(t, "bob")
+	b := fixture(t, "sample.gif")
+	status, reply := env.Upload(t, token, "sample.gif", b, map[string]string{"X-Vectr-Max-Views": "1", "X-Vectr-Password": "secret"})
+	if status != 200 {
+		t.Fatalf("upload %d %v", status, reply)
+	}
+	name := nameOf(t, reply)
+	url := env.URL + "/api/files/" + name + "/raw"
+	owner := env.Login(t, "alice", "alice-password")
+	for range 3 {
+		r := getAs(t, owner, url, 200)
+		got, err := io.ReadAll(r.Body)
+		if err != nil || !bytes.Equal(got, b) {
+			t.Fatalf("raw body %d bytes, %v", len(got), err)
+		}
+		h := r.Header
+		if h.Get("Content-Type") != "image/gif" || h.Get("Content-Security-Policy") != "sandbox" ||
+			h.Get("X-Content-Type-Options") != "nosniff" || h.Get("Cache-Control") != "private, max-age=86400" {
+			t.Fatalf("headers %v", h)
+		}
+	}
+	getAs(t, env.Login(t, "admin", "admin-password"), url, 200)
+	getAs(t, env.Login(t, "bob", "bob-password"), url, 404)
+	getAs(t, env.Client, url, 401)
+	getAs(t, owner, env.URL+"/api/files/missing.gif/raw", 404)
+	if f := fileRow(t, env, name); f.Views != 0 {
+		t.Fatalf("raw counted %d views", f.Views)
+	}
+}

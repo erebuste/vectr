@@ -21,6 +21,7 @@ type exportFile struct {
 	CreatedAt    string  `json:"createdAt"`
 	Application  *string `json:"application"`
 	Missing      bool    `json:"missing,omitempty"`
+	Skipped      string  `json:"skipped,omitempty"`
 }
 
 func (s *server) export(w http.ResponseWriter, r *http.Request) {
@@ -36,13 +37,15 @@ func (s *server) export(w http.ResponseWriter, r *http.Request) {
 		if err := r.Context().Err(); err != nil {
 			return err
 		}
-		// Stored names are also untrusted: never read outside files/ or emit
-		// archive paths containing separators, traversal or Windows drive names.
-		if f.Name == "" || f.Name == "." || f.Name == ".." || strings.ContainsAny(f.Name, "/\\:\x00") {
-			return fmt.Errorf("file %d has an unsafe stored name", f.ID)
-		}
 		entry := exportFile{Name: f.Name, OriginalName: f.OriginalName, Mime: f.Mime,
 			Size: f.Size, CreatedAt: f.CreatedAt.UTC().Format(time.RFC3339), Application: f.Application}
+		// Stored names are also untrusted: never read outside files/ or emit archive paths
+		// with separators or traversal. ':' is legal in a ZIP entry (Zipline import keeps it).
+		if f.Name == "" || f.Name == "." || f.Name == ".." || strings.ContainsAny(f.Name, "/\\\x00") {
+			entry.Missing, entry.Skipped = true, "name is not safe in a zip"
+			metadata = append(metadata, entry)
+			return nil
+		}
 		missing, err := s.exportBytes(zw, f)
 		if err != nil {
 			return fmt.Errorf("file %d: %w", f.ID, err)

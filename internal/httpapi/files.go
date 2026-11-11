@@ -175,29 +175,40 @@ func (s *server) deleteFile(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) serveThumb(w http.ResponseWriter, r *http.Request) {
-	s.serveDerivative(w, r, false)
+	s.serveDerivative(w, r, "thumb")
 }
 
 func (s *server) servePreview(w http.ResponseWriter, r *http.Request) {
-	s.serveDerivative(w, r, true)
+	s.serveDerivative(w, r, "preview")
+}
+
+// serveOwnerRaw sends the stored bytes for the panel's GIF hover: no view count, no password.
+func (s *server) serveOwnerRaw(w http.ResponseWriter, r *http.Request) {
+	s.serveDerivative(w, r, "raw")
 }
 
 // serveDerivative uses the stored name only after checking session ownership. Public file
 // passwords and view counters do not apply to the owner's private panel previews.
-func (s *server) serveDerivative(w http.ResponseWriter, r *http.Request, preview bool) {
+func (s *server) serveDerivative(w http.ResponseWriter, r *http.Request, what string) {
 	f, err := s.Store.FileByName(r.Context(), r.PathValue("name"))
 	if err != nil && !errors.Is(err, store.ErrNotFound) {
 		s.Logger.Printf("thumbnail lookup: %v", err)
 		plain(w, http.StatusInternalServerError, "Something went wrong.")
 		return
 	}
-	if err != nil || f.ThumbState != "done" || !mayManageFile(r, f) {
+	if err != nil || (what != "raw" && f.ThumbState != "done") || !mayManageFile(r, f) {
 		notFound(w)
 		return
 	}
-	path, contentType := s.Storage.ThumbPath(f.Name), "image/jpeg"
-	if preview {
+	var path, contentType string
+	switch what {
+	case "thumb":
+		path, contentType = s.Storage.ThumbPath(f.Name), "image/jpeg"
+	case "preview":
 		path, contentType = s.Storage.PreviewPath(f.Name), "video/mp4"
+	default:
+		path, contentType = s.Storage.FilePath(f.Name), f.Mime
+		w.Header().Set("Content-Security-Policy", "sandbox")
 	}
 	fh, err := os.Open(path)
 	if err != nil {

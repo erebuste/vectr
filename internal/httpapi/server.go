@@ -83,6 +83,7 @@ func New(d Deps) http.Handler {
 	mux.HandleFunc("DELETE /api/files/{name}", s.requireUser(s.deleteFile))
 	mux.HandleFunc("GET /api/files/{name}/thumb", s.requireUser(s.serveThumb))
 	mux.HandleFunc("GET /api/files/{name}/preview", s.requireUser(s.servePreview))
+	mux.HandleFunc("GET /api/files/{name}/raw", s.requireUser(s.serveOwnerRaw))
 	mux.HandleFunc("GET /i/{name}", s.serveFile) // GET also matches HEAD
 	mux.HandleFunc("POST /i/{name}", s.unlockFile)
 	mux.HandleFunc("GET /raw/{name}", s.serveRaw)
@@ -114,7 +115,7 @@ func (s *server) healthz(w http.ResponseWriter, r *http.Request) {
 	}
 	if err != nil {
 		s.Logger.Printf("healthz: %v", err)
-		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "error": err.Error()})
+		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false})
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})

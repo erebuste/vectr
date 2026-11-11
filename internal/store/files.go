@@ -75,6 +75,19 @@ func (s *Store) FileByName(ctx context.Context, name string) (File, error) {
 	return scanFile(s.Pool.QueryRow(ctx, "SELECT "+fileCols+" FROM files WHERE name = $1", name))
 }
 
+// MissingFileNames returns the names that have no files row.
+func (s *Store) MissingFileNames(ctx context.Context, names []string) ([]string, error) {
+	if len(names) == 0 {
+		return nil, nil
+	}
+	rows, err := s.Pool.Query(ctx, `SELECT n FROM unnest($1::text[]) AS n
+		WHERE NOT EXISTS (SELECT 1 FROM files WHERE name = n)`, names)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, pgx.RowTo[string])
+}
+
 func (s *Store) FileByID(ctx context.Context, id int64) (File, error) {
 	return scanFile(s.Pool.QueryRow(ctx, "SELECT "+fileCols+" FROM files WHERE id = $1", id))
 }
