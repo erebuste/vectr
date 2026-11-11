@@ -65,11 +65,11 @@ func (s *server) requireUser(next http.HandlerFunc) http.HandlerFunc {
 			writeError(w, http.StatusInternalServerError, "Something went wrong.")
 			return
 		}
-		if r.Method != http.MethodGet && r.Method != http.MethodHead && r.Header.Get("X-Requested-With") != "vectr" {
-			writeError(w, http.StatusForbidden, "Missing X-Requested-With header.")
-			return
+		h := next
+		if r.Method != http.MethodGet && r.Method != http.MethodHead {
+			h = requireXHR(next)
 		}
-		next(w, r.WithContext(context.WithValue(r.Context(), ctxKey{}, u)))
+		h(w, r.WithContext(context.WithValue(r.Context(), ctxKey{}, u)))
 	}
 }
 
@@ -83,16 +83,51 @@ func (s *server) requireAdmin(next http.HandlerFunc) http.HandlerFunc {
 	})
 }
 
-// clientIP is the first X-Forwarded-For entry, else the remote address.
-func clientIP(r *http.Request) string {
-	if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
-		return strings.TrimSpace(strings.Split(xff, ",")[0])
-	}
-	host, _, err := net.SplitHostPort(r.RemoteAddr)
+// clientIP is the socket peer, unless the peer is a trusted proxy: then it is the right-most
+// X-Forwarded-For entry that is not itself a trusted proxy (proxies append, so the left side is
+// attacker-controlled).
+func (s *server) clientIP(r *http.Request) string {
+	peer, _, err := net.SplitHostPort(r.RemoteAddr)
 	if err != nil {
-		return r.RemoteAddr
+		peer = r.RemoteAddr
 	}
-	return host
+	if !s.trusted(peer) {
+		return peer
+	}
+	var entries []string
+	for _, h := range r.Header.Values("X-Forwarded-For") {
+		for _, e := range strings.Split(h, ",") {
+			entries = append(entries, strings.TrimSpace(e))
+		}
+	}
+	for i := len(entries) - 1; i >= 0; i-- {
+		if entries[i] != "" && !s.trusted(entries[i]) {
+			return entries[i]
+		}
+	}
+	return peer
+}
+
+func (s *server) trusted(addr string) bool {
+	ip := net.ParseIP(addr)
+	for _, n := range s.Config.TrustedProxies {
+		if ip != nil && n.Contains(ip) {
+			return true
+		}
+	}
+	return false
+}
+
+// requireXHR refuses requests without X-Requested-With: vectr (CSRF guard for cookie-bearing
+// or cookie-issuing POSTs).
+func requireXHR(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("X-Requested-With") != "vectr" {
+			writeError(w, http.StatusForbidden, "Missing X-Requested-With header.")
+			return
+		}
+		next(w, r)
+	}
 }
 
 // dummyHash lets an unknown username cost the same as a wrong password.
@@ -104,12 +139,19 @@ func (s *server) login(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "Bad request.")
 		return
 	}
-	key := in.Username + "|" + clientIP(r)
-	if d := s.throttle.Locked(key); d > 0 {
-		writeError(w, http.StatusTooManyRequests,
-			fmt.Sprintf("Too many attempts. Try again in %d minutes.", int((d+time.Minute-1)/time.Minute)))
+	if !ValidUsername(in.Username) { // no such user can exist; keep junk out of the throttle map
+		writeError(w, http.StatusUnauthorized, "Wrong username or password.")
 		return
 	}
+	key := in.Username + "|" + s.clientIP(r)
+	wait, ok := s.throttle.Begin(key)
+	if !ok {
+		writeError(w, http.StatusTooManyRequests,
+			fmt.Sprintf("Too many attempts. Try again in %d minutes.", int((wait+time.Minute-1)/time.Minute)))
+		return
+	}
+	success := false
+	defer func() { s.throttle.Done(key, success) }()
 	u, err := s.Store.UserByName(r.Context(), in.Username)
 	if err != nil && !errors.Is(err, store.ErrNotFound) {
 		s.Logger.Printf("login: %v", err)
@@ -121,11 +163,10 @@ func (s *server) login(w http.ResponseWriter, r *http.Request) {
 		hash = dummyHash
 	}
 	if !CheckPassword(in.Password, hash) || err != nil {
-		s.throttle.Fail(key)
 		writeError(w, http.StatusUnauthorized, "Wrong username or password.")
 		return
 	}
-	s.throttle.Clear(key)
+	success = true
 	token, err := s.Store.CreateSession(r.Context(), u.ID, s.Now(), sessionTTL)
 	if err != nil {
 		s.Logger.Printf("create session: %v", err)
@@ -141,6 +182,8 @@ func (s *server) logout(w http.ResponseWriter, r *http.Request) {
 	c, _ := r.Cookie(sessionCookie) // requireUser guarantees it
 	if err := s.Store.DeleteSession(r.Context(), c.Value); err != nil {
 		s.Logger.Printf("logout: %v", err)
+		writeError(w, http.StatusInternalServerError, "Could not sign out. Try again.")
+		return
 	}
 	http.SetCookie(w, &http.Cookie{Name: sessionCookie, Path: "/", MaxAge: -1, HttpOnly: true, Secure: true, SameSite: http.SameSiteLaxMode})
 	w.WriteHeader(http.StatusNoContent)
@@ -171,6 +214,10 @@ func (s *server) changePassword(w http.ResponseWriter, r *http.Request) {
 	hash, err := HashPassword(in.New)
 	if err == nil {
 		err = s.Store.SetPasswordHash(r.Context(), u.ID, hash)
+	}
+	if err == nil {
+		c, _ := r.Cookie(sessionCookie)
+		err = s.Store.DeleteOtherSessions(r.Context(), u.ID, c.Value)
 	}
 	if err != nil {
 		s.Logger.Printf("change password: %v", err)

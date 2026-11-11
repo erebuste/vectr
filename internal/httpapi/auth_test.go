@@ -1,10 +1,15 @@
 package httpapi_test
 
 import (
+	"context"
 	"encoding/json"
+	"github.com/tagged/vectr/internal/httpapi"
 	"io"
+	"log"
+	"net"
 	"net/http"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -15,6 +20,7 @@ func postJSON(t *testing.T, c *http.Client, url, body string) *http.Response {
 	t.Helper()
 	req, _ := http.NewRequest(http.MethodPost, url, strings.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-Requested-With", "vectr")
 	res, err := c.Do(req)
 	if err != nil {
 		t.Fatal(err)
@@ -47,7 +53,7 @@ func get(t *testing.T, c *http.Client, url string) *http.Response {
 
 func TestLoginSetsSessionAndMeWorks(t *testing.T) {
 	env := testutil.New(t)
-	res := postJSON(t, http.DefaultClient, env.URL+"/api/login", `{"username":"admin","password":"admin-password"}`)
+	res := postJSON(t, env.Client, env.URL+"/api/login", `{"username":"admin","password":"admin-password"}`)
 	if res.StatusCode != 200 {
 		t.Fatalf("login status %d", res.StatusCode)
 	}
@@ -69,7 +75,7 @@ func TestLoginWrongPassword(t *testing.T) {
 		`{"username":"admin","password":"nope-nope"}`,
 		`{"username":"ghost","password":"nope-nope"}`,
 	} {
-		res := postJSON(t, http.DefaultClient, env.URL+"/api/login", body)
+		res := postJSON(t, env.Client, env.URL+"/api/login", body)
 		if res.StatusCode != 401 {
 			t.Fatalf("%s: status %d", body, res.StatusCode)
 		}
@@ -99,7 +105,7 @@ func TestLogoutEndsSession(t *testing.T) {
 
 func TestPostWithoutHeaderIsRefused(t *testing.T) {
 	env := testutil.New(t)
-	res := postJSON(t, http.DefaultClient, env.URL+"/api/login", `{"username":"admin","password":"admin-password"}`)
+	res := postJSON(t, env.Client, env.URL+"/api/login", `{"username":"admin","password":"admin-password"}`)
 	var cookie *http.Cookie
 	for _, c := range res.Cookies() {
 		if c.Name == "vectr_session" {
@@ -111,7 +117,7 @@ func TestPostWithoutHeaderIsRefused(t *testing.T) {
 	}
 	req, _ := http.NewRequest(http.MethodPost, env.URL+"/api/logout", nil)
 	req.AddCookie(cookie)
-	out, err := http.DefaultClient.Do(req)
+	out, err := env.Client.Do(req)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -121,7 +127,7 @@ func TestPostWithoutHeaderIsRefused(t *testing.T) {
 	}
 	// the same request with the header goes through
 	req.Header.Set("X-Requested-With", "vectr")
-	ok, err := http.DefaultClient.Do(req)
+	ok, err := env.Client.Do(req)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -134,12 +140,12 @@ func TestPostWithoutHeaderIsRefused(t *testing.T) {
 func TestThrottleAfterFiveFailures(t *testing.T) {
 	env := testutil.New(t)
 	for i := 0; i < 5; i++ {
-		if res := postJSON(t, http.DefaultClient, env.URL+"/api/login", `{"username":"admin","password":"wrong-wrong"}`); res.StatusCode != 401 {
+		if res := postJSON(t, env.Client, env.URL+"/api/login", `{"username":"admin","password":"wrong-wrong"}`); res.StatusCode != 401 {
 			t.Fatalf("attempt %d: status %d", i, res.StatusCode)
 		}
 	}
 	good := `{"username":"admin","password":"admin-password"}`
-	res := postJSON(t, http.DefaultClient, env.URL+"/api/login", good)
+	res := postJSON(t, env.Client, env.URL+"/api/login", good)
 	if res.StatusCode != 429 {
 		t.Fatalf("status %d", res.StatusCode)
 	}
@@ -147,7 +153,7 @@ func TestThrottleAfterFiveFailures(t *testing.T) {
 		t.Fatalf("body %v", m)
 	}
 	env.Clock.Advance(61 * time.Second)
-	if res := postJSON(t, http.DefaultClient, env.URL+"/api/login", good); res.StatusCode != 200 {
+	if res := postJSON(t, env.Client, env.URL+"/api/login", good); res.StatusCode != 200 {
 		t.Fatalf("after wait: status %d", res.StatusCode)
 	}
 }
@@ -164,17 +170,17 @@ func TestChangePassword(t *testing.T) {
 	if res := postJSON(t, c, env.URL+"/api/me/password", `{"current":"admin-password","new":"brand-new-pass"}`); res.StatusCode != 204 {
 		t.Fatalf("change: %d", res.StatusCode)
 	}
-	if res := postJSON(t, http.DefaultClient, env.URL+"/api/login", `{"username":"admin","password":"admin-password"}`); res.StatusCode != 401 {
+	if res := postJSON(t, env.Client, env.URL+"/api/login", `{"username":"admin","password":"admin-password"}`); res.StatusCode != 401 {
 		t.Fatalf("old password: %d", res.StatusCode)
 	}
-	if res := postJSON(t, http.DefaultClient, env.URL+"/api/login", `{"username":"admin","password":"brand-new-pass"}`); res.StatusCode != 200 {
+	if res := postJSON(t, env.Client, env.URL+"/api/login", `{"username":"admin","password":"brand-new-pass"}`); res.StatusCode != 200 {
 		t.Fatalf("new password: %d", res.StatusCode)
 	}
 }
 
 func TestSessionCookieFlags(t *testing.T) {
 	env := testutil.New(t)
-	res := postJSON(t, http.DefaultClient, env.URL+"/api/login", `{"username":"admin","password":"admin-password"}`)
+	res := postJSON(t, env.Client, env.URL+"/api/login", `{"username":"admin","password":"admin-password"}`)
 	for _, c := range res.Cookies() {
 		if c.Name == "vectr_session" {
 			if !c.HttpOnly || !c.Secure || c.SameSite != http.SameSiteLaxMode || c.MaxAge != 30*24*3600 {
@@ -192,5 +198,125 @@ func TestSessionExpires(t *testing.T) {
 	env.Clock.Advance(31 * 24 * time.Hour)
 	if res := get(t, c, env.URL+"/api/me"); res.StatusCode != 401 {
 		t.Fatalf("status %d", res.StatusCode)
+	}
+}
+
+func TestLoginRequiresHeader(t *testing.T) {
+	env := testutil.New(t)
+	req, _ := http.NewRequest(http.MethodPost, env.URL+"/api/login", strings.NewReader(`{"username":"admin","password":"admin-password"}`))
+	res, err := env.Client.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer res.Body.Close()
+	if res.StatusCode != 403 {
+		t.Fatalf("status %d", res.StatusCode)
+	}
+}
+
+func TestParallelWrongLoginsAreLimited(t *testing.T) {
+	env := testutil.New(t)
+	var mu sync.Mutex
+	codes := map[int]int{}
+	var wg sync.WaitGroup
+	for i := 0; i < 20; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			res := postJSON(t, env.Client, env.URL+"/api/login", `{"username":"admin","password":"wrong-wrong"}`)
+			mu.Lock()
+			codes[res.StatusCode]++
+			mu.Unlock()
+		}()
+	}
+	wg.Wait()
+	if codes[401] > 5 || codes[401]+codes[429] != 20 {
+		t.Fatalf("codes %v", codes)
+	}
+}
+
+func TestInvalidUsernameIsGeneric401(t *testing.T) {
+	env := testutil.New(t)
+	res := postJSON(t, env.Client, env.URL+"/api/login", `{"username":"a b","password":"whatever-1"}`)
+	if res.StatusCode != 401 || decode(t, res)["error"] != "Wrong username or password." {
+		t.Fatalf("status %d", res.StatusCode)
+	}
+}
+
+// loginWithXFF posts a wrong password with the given X-Forwarded-For and returns the status.
+func loginWithXFF(t *testing.T, env *testutil.Env, xff string) int {
+	t.Helper()
+	req, _ := http.NewRequest(http.MethodPost, env.URL+"/api/login", strings.NewReader(`{"username":"admin","password":"wrong-wrong"}`))
+	req.Header.Set("X-Requested-With", "vectr")
+	req.Header.Set("X-Forwarded-For", xff)
+	res, err := env.Client.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer res.Body.Close()
+	return res.StatusCode
+}
+
+func TestTrustedProxyUsesRightmostUntrustedEntry(t *testing.T) {
+	_, loop, _ := net.ParseCIDR("127.0.0.0/8")
+	env := testutil.New(t, func(d *httpapi.Deps) { d.Config.TrustedProxies = []*net.IPNet{loop} })
+	for i := 0; i < 5; i++ { // spoofed left entries differ; the real client (right of them) is the same
+		if c := loginWithXFF(t, env, "198.51.100."+string(rune('1'+i))+", 203.0.113.7, 127.0.0.1"); c != 401 {
+			t.Fatalf("attempt %d: %d", i, c)
+		}
+	}
+	if c := loginWithXFF(t, env, "198.51.100.99, 203.0.113.7"); c != 429 {
+		t.Fatalf("same real client, new spoof: %d", c)
+	}
+	if c := loginWithXFF(t, env, "203.0.113.8"); c != 401 {
+		t.Fatalf("different client should be free: %d", c)
+	}
+}
+
+func TestUntrustedPeerForwardedForIgnored(t *testing.T) {
+	env := testutil.New(t) // no trusted proxies: the loopback peer is not trusted
+	for i := 0; i < 5; i++ {
+		if c := loginWithXFF(t, env, "198.51.100."+string(rune('1'+i))); c != 401 {
+			t.Fatalf("attempt %d: %d", i, c)
+		}
+	}
+	if c := loginWithXFF(t, env, "198.51.100.99"); c != 429 {
+		t.Fatalf("got %d, want 429", c)
+	}
+}
+
+func TestLogoutFailureKeepsSession(t *testing.T) {
+	env := testutil.New(t, func(d *httpapi.Deps) { d.Logger = log.New(io.Discard, "", 0) })
+	c := env.Login(t, "admin", "admin-password")
+	_, err := env.Store.Pool.Exec(context.Background(), `
+		CREATE FUNCTION refuse() RETURNS trigger AS $$ BEGIN RAISE EXCEPTION 'no'; END $$ LANGUAGE plpgsql;
+		CREATE TRIGGER no_delete BEFORE DELETE ON sessions FOR EACH ROW EXECUTE FUNCTION refuse();`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res := postJSON(t, c, env.URL+"/api/logout", "")
+	if res.StatusCode != 500 || decode(t, res)["error"] == nil {
+		t.Fatalf("status %d", res.StatusCode)
+	}
+	if len(res.Cookies()) != 0 {
+		t.Fatalf("cookie was touched: %v", res.Cookies())
+	}
+	if get(t, c, env.URL+"/api/me").StatusCode != 200 {
+		t.Fatal("session should still work")
+	}
+}
+
+func TestChangePasswordEndsOtherSessions(t *testing.T) {
+	env := testutil.New(t)
+	a := env.Login(t, "admin", "admin-password")
+	b := env.Login(t, "admin", "admin-password")
+	if res := postJSON(t, a, env.URL+"/api/me/password", `{"current":"admin-password","new":"brand-new-pass"}`); res.StatusCode != 204 {
+		t.Fatalf("change: %d", res.StatusCode)
+	}
+	if get(t, a, env.URL+"/api/me").StatusCode != 200 {
+		t.Fatal("current session should survive")
+	}
+	if get(t, b, env.URL+"/api/me").StatusCode != 401 {
+		t.Fatal("other session should be gone")
 	}
 }

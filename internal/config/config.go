@@ -4,17 +4,20 @@ package config
 import (
 	"errors"
 	"fmt"
+	"net"
 	"os"
 	"strconv"
+	"strings"
 )
 
 type Config struct {
-	DatabaseURL   string
-	DataDir       string
-	Listen        string
-	ChunkBytes    int64
-	AdminUser     string
-	AdminPassword string
+	DatabaseURL    string
+	DataDir        string
+	Listen         string
+	ChunkBytes     int64
+	AdminUser      string
+	AdminPassword  string
+	TrustedProxies []*net.IPNet // peers whose X-Forwarded-For is believed
 }
 
 func Load() (Config, error) {
@@ -33,6 +36,16 @@ func Load() (Config, error) {
 		return c, fmt.Errorf("VECTR_CHUNK_BYTES must be a positive whole number of bytes")
 	}
 	c.ChunkBytes = n
+	for _, s := range strings.Split(env("VECTR_TRUSTED_PROXIES", DefaultTrustedProxies), ",") {
+		if s = strings.TrimSpace(s); s == "" {
+			continue
+		}
+		_, nw, err := net.ParseCIDR(s)
+		if err != nil {
+			return c, fmt.Errorf("VECTR_TRUSTED_PROXIES: %q is not a CIDR range", s)
+		}
+		c.TrustedProxies = append(c.TrustedProxies, nw)
+	}
 	return c, nil
 }
 
@@ -42,3 +55,6 @@ func env(key, def string) string {
 	}
 	return def
 }
+
+// DefaultTrustedProxies: private and loopback ranges, where a reverse proxy normally sits.
+const DefaultTrustedProxies = "127.0.0.0/8,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,::1/128,fc00::/7"

@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"net/http"
+	"net/http/cookiejar"
 	"net/http/httptest"
 	"net/url"
 	"os"
@@ -24,7 +25,8 @@ import (
 )
 
 type Env struct {
-	URL     string
+	URL     string // https; Client trusts the test certificate
+	Client  *http.Client
 	Store   *store.Store
 	Storage *storage.Storage
 	Clock   *Clock
@@ -84,9 +86,9 @@ func New(t *testing.T, opts ...func(*httpapi.Deps)) *Env {
 	if _, err := deps.Store.CreateUser(ctx, "admin", hash, "admin"); err != nil {
 		t.Fatal(err)
 	}
-	srv := httptest.NewServer(httpapi.New(deps))
+	srv := httptest.NewTLSServer(httpapi.New(deps))
 	t.Cleanup(srv.Close) // registered last, so it runs before the pool and database go away
-	return &Env{URL: srv.URL, Store: deps.Store, Storage: deps.Storage, Clock: clock}
+	return &Env{URL: srv.URL, Client: srv.Client(), Store: deps.Store, Storage: deps.Storage, Clock: clock}
 }
 
 // NewDatabase creates an empty database vectr_test_<random>, dropped at cleanup, and returns its URL.
@@ -133,13 +135,17 @@ func NewDatabase(t *testing.T) string {
 	return u.String()
 }
 
-// Login signs in and returns a client that sends the session cookie and X-Requested-With: vectr.
-// The cookie is Secure, which a cookie jar would not return over the test server's plain http,
-// so the client attaches it itself.
+// Login signs in and returns a client with a cookie jar (the server is TLS, so the Secure
+// session cookie is kept) that adds X-Requested-With: vectr to every request.
 func (e *Env) Login(t *testing.T, username, password string) *http.Client {
 	t.Helper()
+	jar, err := cookiejar.New(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := &http.Client{Jar: jar, Transport: xhrTransport{e.Client.Transport}}
 	body, _ := json.Marshal(map[string]string{"username": username, "password": password})
-	res, err := http.Post(e.URL+"/api/login", "application/json", bytes.NewReader(body))
+	res, err := c.Post(e.URL+"/api/login", "application/json", bytes.NewReader(body))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -147,22 +153,15 @@ func (e *Env) Login(t *testing.T, username, password string) *http.Client {
 	if res.StatusCode != http.StatusOK {
 		t.Fatalf("login %s: status %d", username, res.StatusCode)
 	}
-	for _, c := range res.Cookies() {
-		if c.Name == "vectr_session" {
-			return &http.Client{Transport: sessionTransport{c}}
-		}
-	}
-	t.Fatal("login set no session cookie")
-	return nil
+	return c
 }
 
-type sessionTransport struct{ cookie *http.Cookie }
+type xhrTransport struct{ base http.RoundTripper }
 
-func (s sessionTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+func (x xhrTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 	r = r.Clone(r.Context())
-	r.AddCookie(s.cookie)
 	r.Header.Set("X-Requested-With", "vectr")
-	return http.DefaultTransport.RoundTrip(r)
+	return x.base.RoundTrip(r)
 }
 
 // Get sends GET URL+path with headers; the body is closed at test cleanup.
@@ -175,7 +174,7 @@ func (e *Env) Get(t *testing.T, path string, headers map[string]string) *http.Re
 	for k, v := range headers {
 		req.Header.Set(k, v)
 	}
-	res, err := http.DefaultClient.Do(req)
+	res, err := e.Client.Do(req)
 	if err != nil {
 		t.Fatal(err)
 	}

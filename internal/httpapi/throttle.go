@@ -13,11 +13,15 @@ const (
 
 type attempt struct {
 	fails       int
+	inflight    int
 	lockedUntil time.Time
+	lastFail    time.Time
 }
 
 // Throttle counts failures per string key. After 5 failures the key is locked for 1 minute,
-// doubling per further failure up to 15 minutes. In memory: a restart clears it.
+// doubling per further failure up to 15 minutes. Attempts are reserved with Begin before the
+// password is checked, so parallel requests cannot all slip past the limit.
+// In memory: a restart clears it.
 type Throttle struct {
 	now func() time.Time
 	mu  sync.Mutex
@@ -28,19 +32,9 @@ func NewThrottle(now func() time.Time) *Throttle {
 	return &Throttle{now: now, m: map[string]*attempt{}}
 }
 
-// Locked reports the time left on the key's lock, 0 if it is free.
-func (t *Throttle) Locked(key string) time.Duration {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	if a := t.m[key]; a != nil {
-		if d := a.lockedUntil.Sub(t.now()); d > 0 {
-			return d
-		}
-	}
-	return 0
-}
-
-func (t *Throttle) Fail(key string) {
+// Begin reserves an attempt. If it returns ok=false the caller must refuse, and wait is how long
+// to tell the user. Every successful Begin must be followed by exactly one Done.
+func (t *Throttle) Begin(key string) (wait time.Duration, ok bool) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	a := t.m[key]
@@ -48,18 +42,44 @@ func (t *Throttle) Fail(key string) {
 		a = &attempt{}
 		t.m[key] = a
 	}
-	a.fails++
-	if a.fails >= throttleFree {
-		d := throttleMax
-		if shift := a.fails - throttleFree; shift < 5 && throttleBase<<shift < throttleMax {
-			d = throttleBase << shift
-		}
-		a.lockedUntil = t.now().Add(d)
+	if d := a.lockedUntil.Sub(t.now()); d > 0 {
+		return d, false
 	}
+	// Before the first lock, failures plus attempts in flight may not exceed the free count;
+	// afterwards one attempt at a time.
+	if (a.fails < throttleFree && a.fails+a.inflight >= throttleFree) || (a.fails >= throttleFree && a.inflight > 0) {
+		return throttleBase, false
+	}
+	a.inflight++
+	return 0, true
 }
 
-func (t *Throttle) Clear(key string) {
+// Done ends an attempt started by Begin. Success clears the key.
+func (t *Throttle) Done(key string, success bool) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	delete(t.m, key)
+	now := t.now()
+	if a := t.m[key]; a != nil {
+		a.inflight--
+		switch {
+		case success:
+			a.fails, a.lockedUntil = 0, time.Time{}
+		default:
+			a.fails++
+			a.lastFail = now
+			if a.fails >= throttleFree {
+				d := throttleMax
+				if shift := a.fails - throttleFree; shift < 5 && throttleBase<<shift < throttleMax {
+					d = throttleBase << shift
+				}
+				a.lockedUntil = now.Add(d)
+			}
+		}
+	}
+	// Sweep keys idle for longer than the longest lock.
+	for k, a := range t.m {
+		if a.inflight == 0 && now.Sub(a.lockedUntil) > throttleMax && now.Sub(a.lastFail) > throttleMax {
+			delete(t.m, k)
+		}
+	}
 }

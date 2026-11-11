@@ -38,3 +38,9 @@ func (s *Store) DeleteSession(ctx context.Context, token string) error {
 	_, err := s.Pool.Exec(ctx, "DELETE FROM sessions WHERE token_hash = $1", hashToken(token))
 	return err
 }
+
+// DeleteOtherSessions signs the user out everywhere except the session keepToken.
+func (s *Store) DeleteOtherSessions(ctx context.Context, userID int64, keepToken string) error {
+	_, err := s.Pool.Exec(ctx, "DELETE FROM sessions WHERE user_id = $1 AND token_hash <> $2", userID, hashToken(keepToken))
+	return err
+}

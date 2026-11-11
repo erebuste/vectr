@@ -36,7 +36,7 @@ func New(d Deps) http.Handler {
 	s := &server{Deps: d, throttle: NewThrottle(d.Now)}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", s.healthz)
-	mux.HandleFunc("POST /api/login", s.login)
+	mux.HandleFunc("POST /api/login", requireXHR(s.login))
 	mux.HandleFunc("POST /api/logout", s.requireUser(s.logout))
 	mux.HandleFunc("GET /api/me", s.requireUser(s.me))
 	mux.HandleFunc("POST /api/me/password", s.requireUser(s.changePassword))
