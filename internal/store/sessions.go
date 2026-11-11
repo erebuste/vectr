@@ -6,6 +6,8 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 )
 
 func hashToken(token string) []byte {
@@ -40,18 +42,27 @@ func (s *Store) DeleteSession(ctx context.Context, token string) error {
 }
 
 // ChangePassword sets the password hash and signs the user out of every session except
-// keepToken, in one transaction.
+// keepToken, in one transaction. An empty keepToken revokes all sessions.
 func (s *Store) ChangePassword(ctx context.Context, userID int64, hash, keepToken string) error {
 	tx, err := s.Pool.Begin(ctx)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback(ctx)
-	if _, err := tx.Exec(ctx, "UPDATE users SET password_hash = $2 WHERE id = $1", userID, hash); err != nil {
-		return err
-	}
-	if _, err := tx.Exec(ctx, "DELETE FROM sessions WHERE user_id = $1 AND token_hash <> $2", userID, hashToken(keepToken)); err != nil {
+	if err := changePassword(ctx, tx, userID, hash, keepToken); err != nil {
 		return err
 	}
 	return tx.Commit(ctx)
+}
+
+func changePassword(ctx context.Context, tx pgx.Tx, userID int64, hash, keepToken string) error {
+	if _, err := tx.Exec(ctx, "UPDATE users SET password_hash = $2 WHERE id = $1", userID, hash); err != nil {
+		return err
+	}
+	if keepToken == "" {
+		_, err := tx.Exec(ctx, "DELETE FROM sessions WHERE user_id = $1", userID)
+		return err
+	}
+	_, err := tx.Exec(ctx, "DELETE FROM sessions WHERE user_id = $1 AND token_hash <> $2", userID, hashToken(keepToken))
+	return err
 }

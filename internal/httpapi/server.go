@@ -28,9 +28,10 @@ type Deps struct {
 
 type server struct {
 	Deps
-	throttle       *Throttle  // sign-in
-	unlockThrottle *Throttle  // password-protected files
-	completing     keyedMutex // serializes completes per split upload id
+	throttle         *Throttle  // sign-in
+	unlockThrottle   *Throttle  // password-protected files
+	registerThrottle *Throttle  // invite codes, keyed by client IP
+	completing       keyedMutex // serializes completes per split upload id
 }
 
 func New(d Deps) http.Handler {
@@ -49,10 +50,19 @@ func New(d Deps) http.Handler {
 	if d.RemoveAll == nil {
 		d.RemoveAll = os.RemoveAll
 	}
-	s := &server{Deps: d, throttle: NewThrottle(d.Now), unlockThrottle: NewThrottle(d.Now)}
+	s := &server{Deps: d, throttle: NewThrottle(d.Now), unlockThrottle: NewThrottle(d.Now), registerThrottle: NewThrottle(d.Now)}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", s.healthz)
 	mux.HandleFunc("POST /api/login", requireXHR(s.login))
+	mux.HandleFunc("POST /api/register", requireXHR(s.register))
+	mux.HandleFunc("POST /api/admin/invites", s.requireAdmin(s.createInvite))
+	mux.HandleFunc("GET /api/admin/invites", s.requireAdmin(s.listInvites))
+	mux.HandleFunc("DELETE /api/admin/invites/{code}", s.requireAdmin(s.deleteInvite))
+	mux.HandleFunc("GET /api/admin/users", s.requireAdmin(s.listUsers))
+	mux.HandleFunc("PATCH /api/admin/users/{id}", s.requireAdmin(s.updateUser))
+	mux.HandleFunc("DELETE /api/admin/users/{id}", s.requireAdmin(s.deleteUser))
+	mux.HandleFunc("GET /api/admin/settings", s.requireAdmin(s.getSettings))
+	mux.HandleFunc("PUT /api/admin/settings", s.requireAdmin(s.putSettings))
 	mux.HandleFunc("POST /api/logout", s.requireUser(s.logout))
 	mux.HandleFunc("GET /api/me", s.requireUser(s.me))
 	mux.HandleFunc("POST /api/me/password", s.requireUser(s.changePassword))

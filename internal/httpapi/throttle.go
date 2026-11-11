@@ -33,7 +33,7 @@ func NewThrottle(now func() time.Time) *Throttle {
 }
 
 // Begin reserves an attempt. If it returns ok=false the caller must refuse, and wait is how long
-// to tell the user. Every successful Begin must be followed by exactly one Done.
+// to tell the user. Every successful Begin must be followed by exactly one Done or Cancel.
 func (t *Throttle) Begin(key string) (wait time.Duration, ok bool) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
@@ -56,15 +56,25 @@ func (t *Throttle) Begin(key string) (wait time.Duration, ok bool) {
 
 // Done ends an attempt started by Begin. Success clears the key.
 func (t *Throttle) Done(key string, success bool) {
+	t.finish(key, success, true)
+}
+
+// Cancel releases a reservation without changing its failure count or lock duration.
+// Use it for failures unrelated to the credential being throttled.
+func (t *Throttle) Cancel(key string) {
+	t.finish(key, false, false)
+}
+
+func (t *Throttle) finish(key string, success, count bool) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	now := t.now()
 	if a := t.m[key]; a != nil {
 		a.inflight--
 		switch {
-		case success:
+		case count && success:
 			a.fails, a.lockedUntil = 0, time.Time{}
-		default:
+		case count:
 			a.fails++
 			a.lastFail = now
 			if a.fails >= throttleFree {

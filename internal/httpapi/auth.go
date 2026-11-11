@@ -196,6 +196,11 @@ func (s *server) login(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	success = true
+	s.signIn(w, r, u)
+}
+
+// signIn shares session creation, cookie flags and the reply between login and register.
+func (s *server) signIn(w http.ResponseWriter, r *http.Request, u store.User) {
 	token, err := s.Store.CreateSession(r.Context(), u.ID, s.Now(), sessionTTL)
 	if err != nil {
 		s.Logger.Printf("create session: %v", err)
@@ -205,6 +210,61 @@ func (s *server) login(w http.ResponseWriter, r *http.Request) {
 	http.SetCookie(w, &http.Cookie{Name: sessionCookie, Value: token, Path: "/", MaxAge: int(sessionTTL.Seconds()),
 		HttpOnly: true, Secure: true, SameSite: http.SameSiteLaxMode})
 	writeJSON(w, http.StatusOK, map[string]any{"id": u.ID, "username": u.Username, "role": u.Role})
+}
+
+func (s *server) register(w http.ResponseWriter, r *http.Request) {
+	var in struct{ Code, Username, Password string }
+	if json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<16)).Decode(&in) != nil {
+		writeError(w, http.StatusBadRequest, "Bad request.")
+		return
+	}
+	if !ValidUsername(in.Username) {
+		writeError(w, http.StatusBadRequest, "Username must be 3–32 characters: letters, numbers, underscores or hyphens.")
+		return
+	}
+	if !ValidPassword(in.Password) {
+		writeError(w, http.StatusBadRequest, "Password must be at least 8 characters.")
+		return
+	}
+	key := s.clientIP(r)
+	wait, ok := s.registerThrottle.Begin(key)
+	if !ok {
+		writeError(w, http.StatusTooManyRequests,
+			fmt.Sprintf("Too many attempts. Try again in %d minutes.", int((wait+time.Minute-1)/time.Minute)))
+		return
+	}
+	invalid, success := false, false
+	defer func() {
+		switch {
+		case invalid:
+			s.registerThrottle.Done(key, false)
+		case success:
+			s.registerThrottle.Done(key, true)
+		default:
+			s.registerThrottle.Cancel(key)
+		}
+	}()
+	hash, err := HashPassword(in.Password)
+	var u store.User
+	if err == nil {
+		u, err = s.Store.Register(r.Context(), in.Code, in.Username, hash, s.Now())
+	}
+	if errors.Is(err, store.ErrInvalidInvite) {
+		invalid = true
+		writeError(w, http.StatusBadRequest, "This invite is not valid any more.")
+		return
+	}
+	if errors.Is(err, store.ErrTaken) {
+		writeError(w, http.StatusConflict, "That username is taken.")
+		return
+	}
+	if err != nil {
+		s.Logger.Printf("register: %v", err)
+		writeError(w, http.StatusInternalServerError, "Something went wrong.")
+		return
+	}
+	success = true
+	s.signIn(w, r, u)
 }
 
 func (s *server) logout(w http.ResponseWriter, r *http.Request) {
