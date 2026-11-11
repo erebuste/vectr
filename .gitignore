@@ -1,0 +1,6 @@
+.superpowers/
+.remember/
+node_modules/
+web/dist/
+/vectr
+*.exe
