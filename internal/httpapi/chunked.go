@@ -206,10 +206,7 @@ func (s *server) completeUpload(w http.ResponseWriter, r *http.Request) {
 	}
 	// ponytail: in-process lock, fine while compose runs one vectr; a DB claim column if it ever scales out.
 	// A transaction lock would pin a pool connection for the whole join of a multi-GB file.
-	// One mutex per upload id, never freed: a few bytes per split upload until restart.
-	mu, _ := s.completing.LoadOrStore(u.ID, new(sync.Mutex))
-	mu.(*sync.Mutex).Lock()
-	defer mu.(*sync.Mutex).Unlock()
+	defer s.completing.Lock(u.ID)()
 	if u, ok = s.ownUpload(w, r, u.ID); !ok { // re-read: another complete may have finished it
 		return
 	}
@@ -256,15 +253,51 @@ func (s *server) completeUpload(w http.ResponseWriter, r *http.Request) {
 		s.saveFailed(w, "finalize", err)
 		return
 	}
-	// The file exists now, so the reply is a success even if the bookkeeping below fails. The
-	// pieces go either way: without them a retry cannot make a second copy.
+	// No success and no removing pieces until file_name is saved: otherwise a retry could not
+	// learn the link. A retry after this failure makes a second copy; a duplicate beats a lost link.
 	if err := s.Store.FinishUpload(ctx, u.ID, f.Name); err != nil {
-		s.Logger.Printf("upload: record finished upload %s: %v", u.ID, err)
+		s.saveFailed(w, "record finished upload "+u.ID+" (file "+f.Name+" kept)", err)
+		return
 	}
 	if err := s.RemoveAll(s.Storage.UploadDir(u.ID)); err != nil {
 		s.Logger.Printf("upload: remove pieces of %s: %v", u.ID, err) // the janitor's sweep retries
 	}
 	uploaded(w, base, f)
+}
+
+// keyedMutex is a mutex per key; an entry lives only while someone holds or waits for it.
+type keyedMutex struct {
+	mu sync.Mutex
+	m  map[string]*keyedEntry
+}
+
+type keyedEntry struct {
+	sync.Mutex
+	refs int // holders and waiters
+}
+
+// Lock locks key and returns its unlock.
+func (k *keyedMutex) Lock(key string) (unlock func()) {
+	k.mu.Lock()
+	if k.m == nil {
+		k.m = map[string]*keyedEntry{}
+	}
+	e := k.m[key]
+	if e == nil {
+		e = &keyedEntry{}
+		k.m[key] = e
+	}
+	e.refs++
+	k.mu.Unlock()
+	e.Lock()
+	return func() {
+		e.Unlock()
+		k.mu.Lock()
+		if e.refs--; e.refs == 0 {
+			delete(k.m, key)
+		}
+		k.mu.Unlock()
+	}
 }
 
 // missingPieces are the indexes below n that are not in got (sorted).

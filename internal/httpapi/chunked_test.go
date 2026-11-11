@@ -462,3 +462,32 @@ func TestSplitUploadDiskFullStaysResumable(t *testing.T) {
 		t.Fatalf("retry: %d %v", status, reply)
 	}
 }
+
+// Until file_name is saved, complete reports failure and keeps the pieces, so a retry can still get a
+// link (possibly as a second copy of the file).
+func TestSplitUploadFinishNotSavedKeepsPieces(t *testing.T) {
+	env := splitEnv(t)
+	ctx := context.Background()
+	id := startSplit(t, env, env.AdminToken, "big.txt", 2, nil)
+	mustPut(t, env, id, 0, "ab")
+	if _, err := env.Store.Pool.Exec(ctx, `CREATE FUNCTION refuse() RETURNS trigger LANGUAGE plpgsql AS
+		$$BEGIN RAISE EXCEPTION 'injected'; END$$;
+		CREATE TRIGGER refuse BEFORE UPDATE ON uploads FOR EACH ROW EXECUTE FUNCTION refuse();`); err != nil {
+		t.Fatal(err)
+	}
+	status, reply := complete(t, env, id)
+	wantRefusal(t, status, reply, 500, "The file could not be saved.")
+	if _, err := os.Stat(env.Storage.UploadDir(id) + "/0"); err != nil {
+		t.Fatalf("pieces gone: %v", err)
+	}
+	if u, err := env.Store.UploadByID(ctx, id); err != nil || u.FileName != nil {
+		t.Fatalf("uploads row %+v %v", u, err)
+	}
+	if _, err := env.Store.Pool.Exec(ctx, "DROP TRIGGER refuse ON uploads"); err != nil {
+		t.Fatal(err)
+	}
+	status, reply = complete(t, env, id)
+	if status != 200 || served(t, env, reply) != "ab" {
+		t.Fatalf("retry: %d %v", status, reply)
+	}
+}
