@@ -176,19 +176,24 @@ export function Admin({ session }: { session: Session }) {
     Promise.allSettled([
       api<PanelUser[]>("GET", "/api/admin/users"),
       api<Invite[]>("GET", "/api/admin/invites"),
-      api<{ linkBaseUrl: string; maxUploadBytes: number }>("GET", "/api/admin/settings"),
+      api<{ maxUploadBytes: number }>("GET", "/api/admin/settings"),
+      api<{ origin: string; isPrimary: boolean }[]>("GET", "/api/admin/domains"),
     ]).then((results) => {
       if (gone) return
-      const [usersResult, invitesResult, settingsResult] = results
+      const [usersResult, invitesResult, settingsResult, domainsResult] = results
       if (usersResult.status === "fulfilled") setUsers(usersResult.value)
       else setUsersError(errorText(usersResult.reason))
       if (invitesResult.status === "fulfilled") setInvites(invitesResult.value)
       else setInviteError(errorText(invitesResult.reason))
       if (settingsResult.status === "fulfilled") {
-        setLinkBaseUrl(settingsResult.value.linkBaseUrl)
         setMaxGb(bytesToGb(settingsResult.value.maxUploadBytes))
       } else {
         setSettingsError(errorText(settingsResult.reason))
+      }
+      if (domainsResult.status === "fulfilled") {
+        setLinkBaseUrl(domainsResult.value.find((domain) => domain.isPrimary)?.origin ?? "")
+      } else {
+        setDomainError(errorText(domainsResult.reason))
       }
       setReady(true)
     })
@@ -254,7 +259,6 @@ export function Admin({ session }: { session: Session }) {
 
   async function saveSettings(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
-    setDomainError("")
     setSizeError("")
     setSettingsError("")
     setSettingsNote("")
@@ -263,18 +267,15 @@ export function Admin({ session }: { session: Session }) {
       setSizeError("Enter a size in GB, such as 1 or 1.5.")
       return
     }
-    const domain = linkBaseUrl.trim()
     setSettingsPending(true)
     try {
-      await api("PUT", "/api/admin/settings", { linkBaseUrl: domain, maxUploadBytes: bytes })
-      setLinkBaseUrl(domain)
+      await api("PUT", "/api/admin/settings", { maxUploadBytes: bytes })
       setMaxGb(bytesToGb(bytes))
       setSettingsNote("Saved.")
     } catch (err) {
       const message = errorText(err)
       const lower = message.toLowerCase()
-      if (lower.includes("link")) setDomainError(message)
-      else if (lower.includes("upload") || lower.includes("byte")) setSizeError(message)
+      if (lower.includes("upload") || lower.includes("byte")) setSizeError(message)
       else setSettingsError(message)
     } finally {
       setSettingsPending(false)
@@ -401,18 +402,17 @@ export function Admin({ session }: { session: Session }) {
       <Card>
         <CardHeader>
           <CardTitle>Settings</CardTitle>
-          <CardDescription>The link domain is used on the next upload link.</CardDescription>
+          <CardDescription>The primary domain is used when a user has no domain preference.</CardDescription>
         </CardHeader>
         <form onSubmit={saveSettings} className="contents">
           <CardContent>
             <FieldGroup>
               <Field data-invalid={domainError !== "" || undefined}>
-                <FieldLabel htmlFor="link-domain">Link domain</FieldLabel>
+                <FieldLabel htmlFor="link-domain">Primary link domain</FieldLabel>
                 <Input
                   id="link-domain"
                   value={linkBaseUrl}
-                  onChange={(event) => setLinkBaseUrl(event.target.value)}
-                  required
+                  readOnly
                 />
                 <FieldError>{domainError}</FieldError>
               </Field>

@@ -494,7 +494,10 @@ func TestListMetadata(t *testing.T) {
 	if err = e.Store.SetThumb(context.Background(), f.ID, "done", &duration); err != nil {
 		t.Fatal(err)
 	}
-	if err = e.Store.SetSetting(context.Background(), "link_base_url", "https://files.example/"); err != nil {
+	if err = e.Store.AddDomain(context.Background(), "https://files.example/"); err != nil {
+		t.Fatal(err)
+	}
+	if err = e.Store.SetPrimary(context.Background(), "https://files.example"); err != nil {
 		t.Fatal(err)
 	}
 	c := e.Login(t, "admin", "admin-password")

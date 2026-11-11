@@ -25,23 +25,6 @@ func (s *Store) SetSetting(ctx context.Context, key, value string) error {
 	return err
 }
 
-// SetAdminSettings commits the public settings together; secret is never changed here.
-func (s *Store) SetAdminSettings(ctx context.Context, base string, settings ServerSettings) error {
-	tx, err := s.Pool.Begin(ctx)
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback(ctx)
-	if _, err := tx.Exec(ctx, `INSERT INTO settings (key, value) VALUES ('link_base_url', $1)
-		ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value`, base); err != nil {
-		return err
-	}
-	if err := setServerSettings(ctx, tx, settings); err != nil {
-		return err
-	}
-	return tx.Commit(ctx)
-}
-
 // SeedSettings inserts the keys that are missing; existing values are kept.
 func (s *Store) SeedSettings(ctx context.Context) error {
 	b := make([]byte, 32)
@@ -49,7 +32,6 @@ func (s *Store) SeedSettings(ctx context.Context) error {
 		return err
 	}
 	for _, kv := range [][2]string{
-		{"link_base_url", "https://i.tagged.icu"},
 		{"max_upload_bytes", "10737418240"},
 		{"secret", hex.EncodeToString(b)},
 	} {
@@ -58,5 +40,17 @@ func (s *Store) SeedSettings(ctx context.Context) error {
 			return err
 		}
 	}
-	return nil
+	tx, err := s.Pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+	if _, err := tx.Exec(ctx, "LOCK TABLE domains IN SHARE ROW EXCLUSIVE MODE"); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(ctx, `INSERT INTO domains (origin, is_primary)
+		SELECT 'https://i.tagged.icu', true WHERE NOT EXISTS (SELECT 1 FROM domains)`); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
 }

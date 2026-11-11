@@ -29,6 +29,7 @@ type UploadOptions struct {
 	Password     string         `json:"-"`
 	PasswordHash string         `json:"passwordHash,omitempty"` // used instead of hashing Password when set
 	Application  string         `json:"application,omitempty"`
+	Domain       string         `json:"domain,omitempty"` // effective origin captured at split creation
 }
 
 const nameAlphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"
@@ -110,9 +111,8 @@ func (s *server) upload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx := r.Context()
-	base, err := s.Store.Setting(ctx, "link_base_url")
-	if err != nil {
-		s.saveFailed(w, "read link_base_url", err)
+	base, ok := s.uploadDomain(w, r)
+	if !ok {
 		return
 	}
 	settings := s.settings(ctx)
@@ -140,16 +140,16 @@ func (s *server) upload(w http.ResponseWriter, r *http.Request) {
 		s.saveFailed(w, "finalize", err)
 		return
 	}
-	uploaded(w, base, f)
+	uploaded(w, base, settings.Route, f)
 }
 
 // uploaded is the reply to a finished upload, single-request or split.
-func uploaded(w http.ResponseWriter, base string, f store.File) {
-	writeJSON(w, http.StatusOK, linkReply(base, f.Name))
+func uploaded(w http.ResponseWriter, base, route string, f store.File) {
+	writeJSON(w, http.StatusOK, linkReply(base, route, f.Name))
 }
 
-func linkReply(base, name string) map[string]string {
-	return map[string]string{"url": strings.TrimRight(base, "/") + "/i/" + name, "name": name}
+func linkReply(base, route, name string) map[string]string {
+	return map[string]string{"url": base + route + "/" + name, "name": name}
 }
 
 func tooBig(w http.ResponseWriter, limit int64) {

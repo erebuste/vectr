@@ -39,6 +39,11 @@ func (s *server) startUpload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx := r.Context()
+	base, ok := s.uploadDomain(w, r)
+	if !ok {
+		return
+	}
+	opts.Domain = base
 	settings := s.settings(ctx)
 	limit := settings.MaxUploadBytes
 	if limit < 1 {
@@ -178,14 +183,24 @@ func (s *server) uploadStatus(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if u.FileName != nil {
-		base, err := s.Store.Setting(r.Context(), "link_base_url")
+		var opts UploadOptions
+		if err := json.Unmarshal(u.Options, &opts); err != nil {
+			s.saveFailed(w, "read upload options", err)
+			return
+		}
+		base, err := s.splitLinkBase(r.Context(), userFrom(r), opts)
 		if err != nil {
 			s.Logger.Printf("upload status: %v", err)
 			writeError(w, http.StatusInternalServerError, "Something went wrong.")
 			return
 		}
+		settings := s.settings(r.Context())
+		if settings.MaxUploadBytes < 1 {
+			writeError(w, http.StatusInternalServerError, "Something went wrong.")
+			return
+		}
 		writeJSON(w, http.StatusOK, map[string]any{"chunkBytes": u.ChunkBytes, "received": []int64{},
-			"done": linkReply(base, *u.FileName)})
+			"done": linkReply(base, settings.Route, *u.FileName)})
 		return
 	}
 	got, err := s.received(u)
@@ -213,9 +228,19 @@ func (s *server) completeUpload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx := context.WithoutCancel(r.Context()) // a hang-up mid-join must not leave half a completion
-	base, err := s.Store.Setting(ctx, "link_base_url")
+	var opts UploadOptions
+	if err := json.Unmarshal(u.Options, &opts); err != nil {
+		s.saveFailed(w, "read upload options", err)
+		return
+	}
+	base, err := s.splitLinkBase(ctx, userFrom(r), opts)
 	if err != nil {
-		s.saveFailed(w, "read link_base_url", err)
+		s.saveFailed(w, "read upload domain", err)
+		return
+	}
+	settings := s.settings(ctx)
+	if settings.MaxUploadBytes < 1 {
+		writeError(w, http.StatusInternalServerError, "Something went wrong.")
 		return
 	}
 	if u.FileName != nil {
@@ -228,12 +253,7 @@ func (s *server) completeUpload(w http.ResponseWriter, r *http.Request) {
 			s.saveFailed(w, "read finished file", err)
 			return
 		}
-		uploaded(w, base, f)
-		return
-	}
-	var opts UploadOptions
-	if err := json.Unmarshal(u.Options, &opts); err != nil {
-		s.saveFailed(w, "read upload options", err)
+		uploaded(w, base, settings.Route, f)
 		return
 	}
 	got, err := s.received(u)
@@ -264,7 +284,7 @@ func (s *server) completeUpload(w http.ResponseWriter, r *http.Request) {
 	if err := s.RemoveAll(s.Storage.UploadDir(u.ID)); err != nil {
 		s.Logger.Printf("upload: remove pieces of %s: %v", u.ID, err) // the janitor's sweep retries
 	}
-	uploaded(w, base, f)
+	uploaded(w, base, settings.Route, f)
 }
 
 // keyedMutex is a mutex per key; an entry lives only while someone holds or waits for it.

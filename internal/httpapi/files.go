@@ -86,9 +86,14 @@ func (s *server) listFiles(w http.ResponseWriter, r *http.Request) {
 		s.filesFailed(w, "list", err)
 		return
 	}
-	base, err := s.Store.Setting(r.Context(), "link_base_url")
+	base, err := s.linkBase(r.Context(), userFrom(r), "")
 	if err != nil {
 		s.filesFailed(w, "link base", err)
+		return
+	}
+	settings := s.settings(r.Context())
+	if settings.MaxUploadBytes < 1 {
+		writeError(w, http.StatusInternalServerError, "Something went wrong.")
 		return
 	}
 	reply := struct {
@@ -100,7 +105,7 @@ func (s *server) listFiles(w http.ResponseWriter, r *http.Request) {
 	}
 	for _, f := range files {
 		reply.Files = append(reply.Files, fileReply{
-			Name: f.Name, OriginalName: f.OriginalName, URL: linkReply(base, f.Name)["url"],
+			Name: f.Name, OriginalName: f.OriginalName, URL: linkReply(base, settings.Route, f.Name)["url"],
 			Kind: f.Kind, Mime: f.Mime, Size: f.Size, Application: f.Application, CreatedAt: f.CreatedAt,
 			DurationMS: f.DurationMS, Thumb: f.ThumbState == "done", HasPassword: f.PasswordHash != nil,
 			ExpiresAt: f.ExpiresAt, MaxViews: f.MaxViews, Views: f.Views,

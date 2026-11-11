@@ -21,7 +21,7 @@ import (
 
 func defaultServerSettings() map[string]any {
 	return map[string]any{
-		"linkBaseUrl": "https://i.tagged.icu", "route": "/i", "randomLength": float64(8),
+		"route": "/i", "randomLength": float64(8),
 		"assumeMime": true, "stripGps": false, "disabledExt": []any{},
 		"maxUploadBytes": float64(10737418240), "defaultExpiration": "", "nameFormat": "random",
 		"datePattern": "YYYY-MM-DD_HH-mm-ss", "wordCount": float64(2), "wordSeparator": "-", "convert": "png",
@@ -48,7 +48,7 @@ func TestServerSettingsDefaults(t *testing.T) {
 	e := testutil.New(t)
 	c := e.Login(t, "admin", "admin-password")
 	// Missing keys, including the legacy size key, must use the specified defaults.
-	if _, err := e.Store.Pool.Exec(context.Background(), "DELETE FROM settings WHERE key <> 'link_base_url' AND key <> 'secret'"); err != nil {
+	if _, err := e.Store.Pool.Exec(context.Background(), "DELETE FROM settings WHERE key <> 'secret'"); err != nil {
 		t.Fatal(err)
 	}
 	if got, want := readServerSettings(t, c, e.URL), defaultServerSettings(); !reflect.DeepEqual(got, want) {
@@ -60,7 +60,7 @@ func TestServerSettingsRoundTrip(t *testing.T) {
 	e := testutil.New(t)
 	c := e.Login(t, "admin", "admin-password")
 	want := defaultServerSettings()
-	want["linkBaseUrl"], want["route"], want["randomLength"] = "https://files.example", "/files", float64(32)
+	want["route"], want["randomLength"] = "/files", float64(32)
 	want["assumeMime"], want["stripGps"] = false, true
 	want["disabledExt"], want["maxUploadBytes"] = []any{"exe", ".BAT"}, float64(1234)
 	want["defaultExpiration"], want["nameFormat"], want["datePattern"] = "30d", "gfycat", "YYYY.MM.DD_HHmmss"
@@ -104,7 +104,6 @@ func TestServerSettingsValidation(t *testing.T) {
 	} {
 		t.Run(tc.field+"="+settingsBody(t, map[string]any{"value": tc.value}), func(t *testing.T) {
 			in := defaultServerSettings()
-			in["linkBaseUrl"] = "https://must-not-save.example"
 			if field, ok := strings.CutPrefix(tc.field, "rateLimit."); ok {
 				in["rateLimit"].(map[string]any)[field] = tc.value
 			} else {
@@ -119,9 +118,6 @@ func TestServerSettingsValidation(t *testing.T) {
 			}
 			if got, err := e.Store.ServerSettings(context.Background()); err != nil || !reflect.DeepEqual(got, storedBefore) {
 				t.Fatalf("invalid settings persisted: %#v, %v", got, err)
-			}
-			if base, err := e.Store.Setting(context.Background(), "link_base_url"); err != nil || base != before["linkBaseUrl"] {
-				t.Fatalf("invalid base URL persisted: %s, %v", base, err)
 			}
 		})
 	}
@@ -221,6 +217,7 @@ func TestServerSettingsReadFailureRecovers(t *testing.T) {
 	}
 	adminRequest(t, c, "GET", e.URL+"/api/admin/settings", "", 500)
 	adminRequest(t, c, "GET", e.URL+"/api/me", "", 500)
+	adminRequest(t, c, "GET", e.URL+"/api/files", "", 500)
 	adminRequest(t, c, "POST", e.URL+"/api/uploads", `{"filename":"x.txt","size":1}`, 500)
 	if status, _ := e.Upload(t, e.AdminToken, "x.txt", []byte("x"), nil); status != 500 {
 		t.Fatalf("settings failure upload: %d", status)
@@ -240,12 +237,12 @@ func TestServerSettingsPartialUpdatePreservesFields(t *testing.T) {
 	in["assumeMime"], in["stripGps"], in["wordSeparator"] = false, true, ""
 	in["rateLimit"].(map[string]any)["adminBypass"] = false
 	adminRequest(t, c, "PUT", e.URL+"/api/admin/settings", settingsBody(t, in), 204)
-	adminRequest(t, c, "PUT", e.URL+"/api/admin/settings", `{"linkBaseUrl":"https://x.example","maxUploadBytes":8}`, 204)
-	in["linkBaseUrl"], in["maxUploadBytes"] = "https://x.example", float64(8)
+	adminRequest(t, c, "PUT", e.URL+"/api/admin/settings", `{"maxUploadBytes":8}`, 204)
+	in["maxUploadBytes"] = float64(8)
 	if got := readServerSettings(t, c, e.URL); !reflect.DeepEqual(got, in) {
 		t.Fatalf("legacy panel update reset fields: %v", got)
 	}
-	adminRequest(t, c, "PUT", e.URL+"/api/admin/settings", `{"linkBaseUrl":"https://x.example","rateLimit":{"max":20}}`, 204)
+	adminRequest(t, c, "PUT", e.URL+"/api/admin/settings", `{"rateLimit":{"max":20}}`, 204)
 	in["rateLimit"].(map[string]any)["max"] = float64(20)
 	if got := readServerSettings(t, c, e.URL); !reflect.DeepEqual(got, in) {
 		t.Fatalf("partial nested update reset fields: %v", got)

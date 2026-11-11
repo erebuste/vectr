@@ -447,18 +447,24 @@ func TestUploadTokensArePerUser(t *testing.T) {
 func TestSeedSettingsKeepsChanges(t *testing.T) {
 	env := testutil.New(t)
 	ctx := context.Background()
+	if _, err := env.Store.Setting(ctx, "link_base_url"); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("fresh database has legacy domain setting: %v", err)
+	}
 	secret, err := env.Store.Setting(ctx, "secret")
 	if err != nil || !regexp.MustCompile(`^[0-9a-f]{64}$`).MatchString(secret) {
 		t.Fatalf("secret %q %v", secret, err)
 	}
-	if err := env.Store.SetSetting(ctx, "link_base_url", "https://files.example"); err != nil {
+	if err := env.Store.AddDomain(ctx, "https://files.example"); err != nil {
+		t.Fatal(err)
+	}
+	if err := env.Store.SetPrimary(ctx, "https://files.example"); err != nil {
 		t.Fatal(err)
 	}
 	if err := env.Store.SeedSettings(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if v, _ := env.Store.Setting(ctx, "link_base_url"); v != "https://files.example" {
-		t.Fatalf("link_base_url = %q", v)
+	if domains, err := env.Store.Domains(ctx); err != nil || len(domains) != 2 || domains[0].Origin != "https://files.example" || !domains[0].IsPrimary {
+		t.Fatalf("domains = %v, %v", domains, err)
 	}
 	if v, _ := env.Store.Setting(ctx, "secret"); v != secret {
 		t.Fatal("secret changed")

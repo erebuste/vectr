@@ -7,9 +7,7 @@ import (
 	"math"
 	"net"
 	"net/http"
-	"net/url"
 	"strconv"
-	"strings"
 	"time"
 
 	"github.com/tagged/vectr/internal/store"
@@ -172,18 +170,8 @@ func (s *server) deleteUser(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
-type adminSettings struct {
-	store.ServerSettings
-	LinkBaseURL string `json:"linkBaseUrl"`
-}
-
 func (s *server) getSettings(w http.ResponseWriter, r *http.Request) {
-	var settings adminSettings
-	var err error
-	settings.LinkBaseURL, err = s.Store.Setting(r.Context(), "link_base_url")
-	if err == nil {
-		settings.ServerSettings, err = s.cachedSettings(r.Context())
-	}
+	settings, err := s.cachedSettings(r.Context())
 	if err != nil {
 		s.adminFailed(w, "get settings", err)
 		return
@@ -208,22 +196,16 @@ func (s *server) putSettings(w http.ResponseWriter, r *http.Request) {
 		s.adminFailed(w, "read settings", err)
 		return
 	}
-	in := adminSettings{ServerSettings: current}
+	in := current
 	if json.Unmarshal(body, &in) != nil {
 		writeError(w, http.StatusBadRequest, "Bad request.")
 		return
 	}
-	u, err := url.Parse(in.LinkBaseURL)
-	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || u.Hostname() == "" ||
-		u.Path != "" || u.RawQuery != "" || u.ForceQuery || strings.Contains(in.LinkBaseURL, "#") || u.User != nil || u.Opaque != "" {
-		writeError(w, http.StatusBadRequest, "Link base URL must be an http or https URL with a host and no path, query or fragment.")
-		return
-	}
-	if msg := validateServerSettings(in.ServerSettings); msg != "" {
+	if msg := validateServerSettings(in); msg != "" {
 		writeError(w, http.StatusBadRequest, msg)
 		return
 	}
-	if err := s.Store.SetAdminSettings(r.Context(), in.LinkBaseURL, in.ServerSettings); err != nil {
+	if err := s.Store.SetServerSettings(r.Context(), in); err != nil {
 		s.adminFailed(w, "put settings", err)
 		return
 	}

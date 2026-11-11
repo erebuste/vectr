@@ -410,10 +410,15 @@ func TestConcurrentAdminDemotions(t *testing.T) {
 func TestSettingsRoundTrip(t *testing.T) {
 	e := testutil.New(t)
 	a := e.Login(t, "admin", "admin-password")
-	adminRequest(t, a, "PUT", e.URL+"/api/admin/settings", `{"linkBaseUrl":"https://x.example","maxUploadBytes":8}`, 204)
+	addDomain(t, e, a, "https://x.example")
+	adminRequest(t, a, "POST", e.URL+"/api/admin/domains/primary", `{"origin":"https://x.example"}`, 204)
+	adminRequest(t, a, "PUT", e.URL+"/api/admin/settings", `{"maxUploadBytes":8}`, 204)
 	res := adminRequest(t, a, "GET", e.URL+"/api/admin/settings", "", 200)
 	m := decode(t, res)
-	if m["linkBaseUrl"] != "https://x.example" || m["maxUploadBytes"] != float64(8) || m["route"] != "/i" {
+	if _, exists := m["linkBaseUrl"]; exists {
+		t.Fatal("legacy domain setting still returned")
+	}
+	if m["maxUploadBytes"] != float64(8) || m["route"] != "/i" {
 		t.Fatalf("settings: %v", m)
 	}
 	status, reply := e.Upload(t, e.AdminToken, "x.txt", []byte("abc"), nil)
@@ -429,23 +434,13 @@ func TestSettingsValidation(t *testing.T) {
 	e := testutil.New(t)
 	a := e.Login(t, "admin", "admin-password")
 	for _, body := range []string{
-		`{"linkBaseUrl":"i.tagged.icu","maxUploadBytes":1}`,
-		`{"linkBaseUrl":"https://x/","maxUploadBytes":1}`,
-		`{"linkBaseUrl":"ftp://x","maxUploadBytes":1}`,
-		`{"linkBaseUrl":"https://x","maxUploadBytes":0}`,
-		`{"linkBaseUrl":"https://x?query","maxUploadBytes":1}`,
-		`{"linkBaseUrl":"https://x#frag","maxUploadBytes":1}`,
-		`{"linkBaseUrl":"https://x#","maxUploadBytes":1}`,
-		`{"linkBaseUrl":"https://x?","maxUploadBytes":1}`,
-		`{"linkBaseUrl":"https://user:pass@x","maxUploadBytes":1}`,
-		`{"linkBaseUrl":"https://x/path","maxUploadBytes":1}`,
-		`{"linkBaseUrl":"https://","maxUploadBytes":1}`,
-		`{"linkBaseUrl":"https://x","maxUploadBytes":-1}`,
+		`{"maxUploadBytes":0}`,
+		`{"maxUploadBytes":-1}`,
 	} {
 		adminRequest(t, a, "PUT", e.URL+"/api/admin/settings", body, 400)
 	}
 	res := adminRequest(t, a, "GET", e.URL+"/api/admin/settings", "", 200)
-	if m := decode(t, res); m["linkBaseUrl"] != "https://i.tagged.icu" || m["maxUploadBytes"] != float64(10737418240) {
+	if m := decode(t, res); m["maxUploadBytes"] != float64(10737418240) {
 		t.Fatalf("invalid update changed settings: %v", m)
 	}
 }
@@ -550,9 +545,9 @@ func TestAdminSettingsUpdateRollsBack(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	adminRequest(t, a, "PUT", e.URL+"/api/admin/settings", `{"linkBaseUrl":"https://x.example","maxUploadBytes":8}`, 500)
+	adminRequest(t, a, "PUT", e.URL+"/api/admin/settings", `{"maxUploadBytes":8}`, 500)
 	res := adminRequest(t, a, "GET", e.URL+"/api/admin/settings", "", 200)
-	if m := decode(t, res); m["linkBaseUrl"] != "https://i.tagged.icu" || m["maxUploadBytes"] != float64(10737418240) {
+	if m := decode(t, res); m["maxUploadBytes"] != float64(10737418240) {
 		t.Fatalf("partial update: %v", m)
 	}
 	if _, err := e.Store.Setting(context.Background(), "server_settings"); !errors.Is(err, store.ErrNotFound) {

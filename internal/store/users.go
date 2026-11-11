@@ -12,18 +12,19 @@ import (
 )
 
 type User struct {
-	ID           int64
-	Username     string
-	PasswordHash string
-	Role         string
-	CreatedAt    time.Time
+	ID            int64
+	Username      string
+	PasswordHash  string
+	Role          string
+	CreatedAt     time.Time
+	DefaultDomain *string
 }
 
-const userCols = "id, username, password_hash, role, created_at"
+const userCols = "id, username, password_hash, role, created_at, default_domain"
 
 func scanUser(row pgx.Row) (User, error) {
 	var u User
-	err := row.Scan(&u.ID, &u.Username, &u.PasswordHash, &u.Role, &u.CreatedAt)
+	err := row.Scan(&u.ID, &u.Username, &u.PasswordHash, &u.Role, &u.CreatedAt, &u.DefaultDomain)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return User{}, ErrNotFound
 	}
