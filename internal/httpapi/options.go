@@ -3,6 +3,7 @@ package httpapi
 import (
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"slices"
 
@@ -117,13 +118,16 @@ func (s *server) getUploadDefaults(w http.ResponseWriter, r *http.Request) {
 }
 
 // putUploadDefaults replaces both sets of defaults; an absent field means the server default.
+// The body must be exactly one JSON object with known fields.
 func (s *server) putUploadDefaults(w http.ResponseWriter, r *http.Request) {
-	var p store.UploadPrefs
-	if json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<16)).Decode(&p) != nil || !validDefaults(p.App) || !validDefaults(p.Manual) {
+	var p *store.UploadPrefs
+	d := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<16))
+	d.DisallowUnknownFields()
+	if d.Decode(&p) != nil || p == nil || d.Decode(new(any)) != io.EOF || !validDefaults(p.App) || !validDefaults(p.Manual) {
 		writeError(w, http.StatusBadRequest, "Those upload defaults are not valid.")
 		return
 	}
-	if err := s.Store.SetUploadPrefs(r.Context(), userFrom(r).ID, p); err != nil {
+	if err := s.Store.SetUploadPrefs(r.Context(), userFrom(r).ID, *p); err != nil {
 		s.Logger.Printf("save upload defaults: %v", err)
 		writeError(w, http.StatusInternalServerError, "Something went wrong.")
 		return

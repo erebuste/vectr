@@ -144,6 +144,11 @@ func TestBadOptionHeaders(t *testing.T) {
 		{"X-Vectr-Keep-Name", "yes", "X-Vectr-Keep-Name is not valid."},
 		{"X-Vectr-Domain", "https://unlisted.example", "X-Vectr-Domain is not valid."},
 		{"X-Vectr-Expires", "forever", "X-Vectr-Expires is not a valid duration."},
+		// Sent but empty is refused, not treated as absent.
+		{"X-Vectr-Name-Format", "", "X-Vectr-Name-Format is not valid."},
+		{"X-Vectr-Convert", "", "X-Vectr-Convert is not valid."},
+		{"X-Vectr-Keep-Name", "", "X-Vectr-Keep-Name is not valid."},
+		{"X-Vectr-Domain", "", "X-Vectr-Domain is not valid."},
 	} {
 		h := map[string]string{c.header: c.value}
 		status, reply := e.Upload(t, e.AdminToken, "x.txt", []byte("hello"), h)
@@ -196,6 +201,29 @@ func TestSplitUploadCapturesOptions(t *testing.T) {
 	}
 	if opts := storedOptions(t, e, id); opts["nameFormat"] != "date" {
 		t.Errorf("stored %v", opts)
+	}
+}
+
+// A body that is not exactly one known JSON object is refused and changes nothing.
+func TestUploadDefaultsRejectsExtraData(t *testing.T) {
+	e := testutil.New(t)
+	a := e.Login(t, "admin", "admin-password")
+	setUploadDefaults(t, e, a, `{"app":{"nameFormat":"date"},"manual":{"convert":"jpg"}}`)
+	for _, bad := range []string{
+		`{}garbage`,
+		`{"app":{},"manual":{}}{"app":{},"manual":{}}`,
+		`{"app":{},"manual":{},"extra":1}`,
+		`{"app":{"nameFormat":"random","bogus":true},"manual":{}}`,
+		`null`,
+	} {
+		res := adminRequest(t, a, "PUT", e.URL+"/api/me/upload-defaults", bad, 400)
+		if m := decode(t, res); m["error"] != "Those upload defaults are not valid." {
+			t.Fatalf("%s: %v", bad, m)
+		}
+	}
+	got := decode(t, adminRequest(t, a, "GET", e.URL+"/api/me/upload-defaults", "", 200))
+	if b := mustJSON(got); b != `{"app":{"nameFormat":"date"},"manual":{"convert":"jpg"}}` {
+		t.Fatalf("defaults changed by a refused body: %s", b)
 	}
 }
 

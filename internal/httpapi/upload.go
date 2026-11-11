@@ -69,26 +69,19 @@ func parseOptions(h http.Header) (o requested, msg string) {
 		}
 		o.MaxViews = &n
 	}
-	if v := h.Get("X-Vectr-Name-Format"); v != "" {
-		if !slices.Contains(nameFormats, v) {
-			return o, "X-Vectr-Name-Format is not valid."
-		}
-		o.NameFormat = v
+	var ok bool
+	if o.NameFormat, ok = enumHeader(h, "X-Vectr-Name-Format", nameFormats); !ok {
+		return o, "X-Vectr-Name-Format is not valid."
 	}
-	if v := h.Get("X-Vectr-Convert"); v != "" {
-		if !slices.Contains(convertTargets, v) {
-			return o, "X-Vectr-Convert is not valid."
-		}
-		o.Convert = v
+	if o.Convert, ok = enumHeader(h, "X-Vectr-Convert", convertTargets); !ok {
+		return o, "X-Vectr-Convert is not valid."
 	}
-	switch h.Get("X-Vectr-Keep-Name") {
-	case "":
-	case "on":
-		o.KeepName = new(true)
-	case "off":
-		o.KeepName = new(false)
-	default:
+	keep, ok := enumHeader(h, "X-Vectr-Keep-Name", []string{"on", "off"})
+	if !ok {
 		return o, "X-Vectr-Keep-Name is not valid."
+	}
+	if keep != "" {
+		o.KeepName = new(keep == "on")
 	}
 	if values, present := h["X-Vectr-Domain"]; present { // sent but empty is refused, not ignored
 		origin, err := store.NormalizeOrigin(values[0])
@@ -100,6 +93,16 @@ func parseOptions(h http.Header) (o requested, msg string) {
 	o.Password = h.Get("X-Vectr-Password")
 	o.Application = h.Get("X-Vectr-Application")
 	return o, ""
+}
+
+// enumHeader is the value of header name, "" when it was not sent; ok is false when it was
+// sent empty, more than once, or with a value outside allowed.
+func enumHeader(h http.Header, name string, allowed []string) (v string, ok bool) {
+	values, present := h[name]
+	if !present {
+		return "", true
+	}
+	return values[0], len(values) == 1 && slices.Contains(allowed, values[0])
 }
 
 var daysRe = regexp.MustCompile(`^\d+(\.\d+)?d$`)
