@@ -201,21 +201,10 @@ func (s *server) finalize(ctx context.Context, user store.User, tmpPath, origina
 		os.Remove(tmpPath)
 		return store.File{}, err
 	}
-	ext := ""
-	if i := strings.LastIndex(originalName, "."); i >= 0 {
-		if e := strings.ToLower(originalName[i+1:]); extRe.MatchString(e) {
-			ext = "." + e
-		}
-	}
-	mt := ""
-	if ext != "" {
-		mt = mime.TypeByExtension(ext)
-	}
-	if mt == "" {
-		var err error
-		if mt, err = sniff(tmpPath); err != nil {
-			return fail(err)
-		}
+	ext := fileExt(originalName)
+	mt, err := DetectMime(tmpPath, originalName)
+	if err != nil {
+		return fail(err)
 	}
 	now := s.Now()
 	nf := store.NewFile{UserID: user.ID, OriginalName: originalName, Mime: mt, Kind: KindOf(mt, originalName),
@@ -238,7 +227,6 @@ func (s *server) finalize(ctx context.Context, user store.User, tmpPath, origina
 		nf.Application = &opts.Application
 	}
 	var f store.File
-	var err error
 	for try := 0; try < 5; try++ {
 		nf.Name = s.NewName() + ext
 		if f, err = s.Store.InsertFile(ctx, nf); !errors.Is(err, store.ErrTaken) {
@@ -258,6 +246,26 @@ func (s *server) finalize(ctx context.Context, user store.User, tmpPath, origina
 		s.Thumbs.Enqueue(f.ID)
 	}
 	return f, nil
+}
+
+// fileExt is name's lower-cased extension with its dot, or "" when it has none Vectr accepts.
+func fileExt(name string) string {
+	if i := strings.LastIndex(name, "."); i >= 0 {
+		if e := strings.ToLower(name[i+1:]); extRe.MatchString(e) {
+			return "." + e
+		}
+	}
+	return ""
+}
+
+// DetectMime is the MIME type for name's extension, else sniffed from the file at path.
+func DetectMime(path, name string) (string, error) {
+	if ext := fileExt(name); ext != "" {
+		if mt := mime.TypeByExtension(ext); mt != "" {
+			return mt, nil
+		}
+	}
+	return sniff(path)
 }
 
 // sniff detects the MIME type from the first 512 bytes; the client's Content-Type is never used.

@@ -4,6 +4,7 @@ package main
 import (
 	"context"
 	"errors"
+	"flag"
 	"fmt"
 	"net"
 	"net/http"
@@ -11,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/tagged/vectr/internal/config"
 	"github.com/tagged/vectr/internal/db"
 	"github.com/tagged/vectr/internal/httpapi"
@@ -18,6 +20,7 @@ import (
 	"github.com/tagged/vectr/internal/storage"
 	"github.com/tagged/vectr/internal/store"
 	"github.com/tagged/vectr/internal/thumb"
+	"github.com/tagged/vectr/internal/zipline"
 )
 
 func main() {
@@ -29,8 +32,10 @@ func main() {
 	switch cmd {
 	case "serve":
 		err = serve()
+	case "import-zipline":
+		err = importZipline(os.Args[2:])
 	default:
-		err = fmt.Errorf("unknown command %q (want: serve)", cmd)
+		err = fmt.Errorf("unknown command %q (want: serve, import-zipline)", cmd)
 	}
 	if err != nil {
 		// One line: pgx errors can span several (one per address tried).
@@ -87,6 +92,98 @@ func serve() error {
 	go janitor.Run(ctx, users, st, time.Minute)
 	fmt.Fprintln(os.Stderr, "vectr: listening on", ln.Addr())
 	return srv.Serve(ln)
+}
+
+// importZipline copies a Zipline v4.3.2 instance's files into Vectr (DATABASE_URL, DATA_DIR) and prints
+// the report. Skips are not errors. After a real run it generates the thumbnails before returning.
+func importZipline(args []string) error {
+	fs := flag.NewFlagSet("import-zipline", flag.ContinueOnError)
+	ziplineDB := fs.String("zipline-db", "", "Zipline's Postgres URL, or a bare database name on Vectr's own Postgres server")
+	uploads := fs.String("uploads", "", "Zipline's uploads folder (only read)")
+	username := fs.String("user", "", "the Vectr user who receives every file")
+	dryRun := fs.Bool("dry-run", false, "check and report only; write nothing")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if *ziplineDB == "" || *uploads == "" || *username == "" || fs.NArg() > 0 {
+		return errors.New("usage: vectr import-zipline -zipline-db <postgres url> -uploads <dir> -user <vectr username> [-dry-run]")
+	}
+	cfg, err := config.Load()
+	if err != nil {
+		return err
+	}
+	st, err := storage.Open(cfg.DataDir)
+	if err != nil {
+		return err
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	pool, err := db.Open(ctx, cfg.DatabaseURL)
+	if err != nil {
+		return err
+	}
+	defer pool.Close()
+	if err := db.Migrate(ctx, pool); err != nil {
+		return err
+	}
+	var zcfg *pgxpool.Config
+	if strings.ContainsAny(*ziplineDB, ":=") { // a URL or key=value string
+		zcfg, err = pgxpool.ParseConfig(*ziplineDB)
+	} else if zcfg, err = pgxpool.ParseConfig(cfg.DatabaseURL); err == nil { // a bare name: Vectr's server
+		zcfg.ConnConfig.Database = *ziplineDB
+	}
+	if err != nil {
+		// The parse error can quote the connection string, password included.
+		return errors.New("-zipline-db is not a valid Postgres connection string")
+	}
+	zpool, err := pgxpool.NewWithConfig(ctx, zcfg)
+	if err != nil {
+		return fmt.Errorf("zipline database: %w", err)
+	}
+	defer zpool.Close()
+	users := store.New(pool)
+	user, err := users.UserByName(ctx, *username)
+	if errors.Is(err, store.ErrNotFound) {
+		return fmt.Errorf("no Vectr user %q", *username)
+	} else if err != nil {
+		return err
+	}
+
+	rep, err := zipline.Import(ctx, zipline.Options{ZiplineDB: zpool, UploadsDir: *uploads, Store: users, Storage: st,
+		UserID: user.ID, DryRun: *dryRun})
+	if *dryRun {
+		fmt.Println("dry run: nothing was written")
+	}
+	fmt.Println("found:", rep.Found)
+	fmt.Println("imported:", rep.Imported)
+	fmt.Println("already present:", rep.AlreadyPresent)
+	fmt.Println("skipped:", len(rep.Skipped))
+	for _, s := range rep.Skipped {
+		fmt.Printf("skipped %s: %s\n", s.Name, s.Reason)
+	}
+	if err != nil || *dryRun {
+		return err
+	}
+
+	pending, err := users.PendingThumbs(ctx)
+	if err != nil {
+		return fmt.Errorf("read pending thumbnails: %w", err)
+	}
+	fmt.Println("thumbnails:", len(pending), "to make")
+	queue := thumb.NewQueue(users, st, 2)
+	workerDone := make(chan struct{})
+	go func() { defer close(workerDone); queue.Run(ctx) }()
+	for i, id := range pending {
+		queue.Enqueue(id)
+		if (i+1)%1000 == 0 { // the queue holds 1024 jobs and drops the rest
+			queue.Wait()
+		}
+	}
+	queue.Wait()
+	cancel()
+	<-workerDone
+	fmt.Println("thumbnails: done")
+	return nil
 }
 
 // ensureAdmin creates the first admin from the environment when the database has no users.
