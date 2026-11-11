@@ -145,6 +145,31 @@ for thumbnails/files API/admin/stats, Grok for the text viewer and the panel). A
 final whole-branch review fixes applied; Go and web suites pass. Not merged; the real Zipline cutover
 has not been run.
 
+## Round 2 (2026-11-11): more upload options and Zipline's admin settings
+
+- Upload options design approved 2026-11-11: `docs/superpowers/specs/2026-11-11-upload-options-design.md`
+  (name format random / file name / Gfycat-style, convert images, keep original name, separate
+  defaults for app uploads and manual uploads). Plan written: `docs/superpowers/plans/2026-11-11-upload-options.md`.
+  Not built yet: the owner then widened the scope (below), so the plan will be revised.
+- Owner: a converted image's name changes too (`photo.webp` → `photo.png`).
+- Owner wants these Zipline admin features as well (screenshots 2026-11-11):
+  - Domains: several domains, one chosen as primary.
+  - Files settings: route, random-name length, assume MIME types, remove GPS metadata, default name
+    format, disabled extensions, max file size, default expiration, date format, random-words
+    adjective count and separator, default compression format.
+  - Rate limit: on/off, admin bypass, max requests, window, allow list.
+  - Export files (Zipline's background export list) and server actions: clear zero-byte files, clear
+    temp files, requery file sizes, generate thumbnails, import data.
+  - The ShareX uploader generator: each generated uploader carries its own settings (name format,
+    compression, max views, domain, keep original name). Xshare compatibility not wanted.
+- Owner: the route and date-based names should be options that can be changed, because other people
+  may use Vectr ("that should be an option so can be changed if someone doesnt want it").
+- Recon of Zipline v4.3.2 source (2026-11-11), key facts: changing Zipline's route breaks old links;
+  Zipline serves files on any domain and the domain list only picks the returned link's domain;
+  rate limit covers uploads only and its allow list is broken in v4.3.2; export is per user, a
+  background zip listed for download; Import Data only reads Zipline v3 exports.
+- Open: whether old links on a previous route keep working after the route changes.
+
 ## Still to cover (all covered as of 2026-11-10; kept for the record)
 
 - Which upload options stay (expiry, view limits, passwords, link previews/embeds, text paste view,
