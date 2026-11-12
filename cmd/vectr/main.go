@@ -78,17 +78,11 @@ func serve() error {
 	if err != nil {
 		return err
 	}
-	pending, err := users.PendingThumbs(ctx)
-	if err != nil {
-		return fmt.Errorf("read pending thumbnails: %w", err)
-	}
 	queue := thumb.NewQueue(users, st, 2)
 	workerDone := make(chan struct{})
 	go func() { defer close(workerDone); queue.Run(ctx) }()
 	defer func() { cancel(); <-workerDone }()
-	for _, id := range pending {
-		queue.Enqueue(id)
-	}
+	queue.Backfill() // thumbnails left pending by the last run
 	panel, err := fs.Sub(web.Dist, "dist")
 	if err != nil {
 		return err
@@ -192,12 +186,7 @@ func importZipline(args []string) error {
 	queue := thumb.NewQueue(users, st, 2)
 	workerDone := make(chan struct{})
 	go func() { defer close(workerDone); queue.Run(ctx) }()
-	for i, id := range pending {
-		queue.Enqueue(id)
-		if (i+1)%1000 == 0 { // the queue holds 1024 jobs and drops the rest
-			queue.Wait()
-		}
-	}
+	queue.Backfill()
 	queue.Wait()
 	cancel()
 	<-workerDone

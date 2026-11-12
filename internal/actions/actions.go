@@ -36,11 +36,11 @@ func (r *Result) item(name string) {
 	}
 }
 
-// ThumbQueue preserves the nonblocking upload path and provides backpressure for
-// administrative batches so a full queue cannot silently lose requested work.
+// ThumbQueue takes uploads one by one (Enqueue) and bulk work as a background pass over
+// every pending row (Backfill). Neither waits, so a large redo never holds up the job runner.
 type ThumbQueue interface {
 	Enqueue(int64)
-	EnqueueContext(context.Context, int64) error
+	Backfill()
 }
 
 type Service struct {
@@ -124,15 +124,15 @@ func (s *Service) Run(ctx context.Context, j store.Job) (Result, error) {
 		if err != nil {
 			return err
 		}
-		if enqueue {
-			if err := s.thumbs.EnqueueContext(ctx, f.ID); err != nil {
-				return err
-			}
+		if enqueue { // the row is now pending; Backfill below picks it up
 			result.Count++
 			result.item(f.Name)
 		}
 		return nil
 	})
+	if result.Count > 0 {
+		s.thumbs.Backfill()
+	}
 	if everyMissing {
 		if result.Note != "" {
 			result.Note += " "
@@ -180,7 +180,7 @@ func unsafeName(name string) bool {
 }
 
 // processFile holds the publication lock only for disk and row operations.
-// The caller submits thumbnail work after releasing it.
+// For thumbnails it marks the row pending; the caller then asks the queue for a backlog pass.
 func (s *Service) processFile(ctx context.Context, f store.File, kind string, params parameters, result *Result) (bool, error) {
 	s.storage.LockFiles()
 	defer s.storage.UnlockFiles()

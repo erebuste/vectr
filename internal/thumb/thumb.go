@@ -135,13 +135,15 @@ func command(ctx context.Context, name string, args ...string) (string, error) {
 
 // Queue is an in-process pool. Run once in a goroutine, and cancel its context to stop
 // and join workers. Dropped jobs remain pending in the database for the next startup.
+// Uploads use Enqueue; bulk work (startup, server actions, imports) uses Backfill, which
+// feeds pending rows from the database only to a worker with no upload waiting.
 type Queue struct {
 	store   *store.Store
 	storage *storage.Storage
 	workers int
-	jobs    chan int64
-	space   chan struct{}
-	done    chan struct{}
+	jobs    chan int64    // uploads; 1024 slots that bulk work never uses
+	bulk    chan int64    // unbuffered: the backlog feeder hands one row to an idle worker
+	wake    chan struct{} // one requested backlog pass
 	mu      sync.Mutex
 	idle    *sync.Cond
 	pending int
@@ -149,7 +151,7 @@ type Queue struct {
 }
 
 func NewQueue(st *store.Store, sg *storage.Storage, workers int) *Queue {
-	q := &Queue{store: st, storage: sg, workers: max(1, workers), jobs: make(chan int64, 1024), space: make(chan struct{}, 1), done: make(chan struct{})}
+	q := &Queue{store: st, storage: sg, workers: max(1, workers), jobs: make(chan int64, 1024), bulk: make(chan int64), wake: make(chan struct{}, 1)}
 	q.idle = sync.NewCond(&q.mu)
 	return q
 }
@@ -168,33 +170,19 @@ func (q *Queue) Enqueue(fileID int64) {
 	}
 }
 
-// EnqueueContext waits for capacity so administrative batch jobs do not silently
-// drop work. Uploads continue to use the nonblocking Enqueue method.
-func (q *Queue) EnqueueContext(ctx context.Context, fileID int64) error {
-	for {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		q.mu.Lock()
-		if q.stopped {
-			q.mu.Unlock()
-			return errors.New("thumbnail queue has stopped")
-		}
-		select {
-		case q.jobs <- fileID:
-			q.pending++
-			q.mu.Unlock()
-			return nil
-		default:
-			q.mu.Unlock()
-		}
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-q.done:
-			return errors.New("thumbnail queue has stopped")
-		case <-q.space:
-		}
+// Backfill asks for one background pass over every pending thumbnail in the database. It
+// never waits, and requests made while a pass is already queued share that pass. It also
+// accepts requests before Run.
+func (q *Queue) Backfill() {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if q.stopped {
+		return
+	}
+	select {
+	case q.wake <- struct{}{}:
+		q.pending++ // the pass itself; released when it has handed out every row
+	default:
 	}
 }
 
@@ -207,6 +195,12 @@ func (q *Queue) Wait() {
 	}
 }
 
+func (q *Queue) add() {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	q.pending++
+}
+
 func (q *Queue) finished() {
 	q.mu.Lock()
 	defer q.mu.Unlock()
@@ -216,21 +210,51 @@ func (q *Queue) finished() {
 	}
 }
 
+// feed runs the requested backlog passes. Rows queued twice are harmless: job skips any
+// row that is no longer pending.
+func (q *Queue) feed(ctx context.Context) {
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-q.wake:
+		}
+		ids, err := q.store.PendingThumbs(ctx)
+		if err != nil && ctx.Err() == nil {
+			log.Printf("thumbnail backlog: %v", err)
+		}
+		for _, id := range ids {
+			q.add()
+			select {
+			case q.bulk <- id:
+			case <-ctx.Done():
+				q.finished() // this row
+				q.finished() // the pass
+				return
+			}
+		}
+		q.finished()
+	}
+}
+
 func (q *Queue) Run(ctx context.Context) {
 	var workers sync.WaitGroup
+	workers.Go(func() { q.feed(ctx) })
 	for range q.workers {
 		workers.Go(func() {
-			for {
+			for ctx.Err() == nil {
+				var id int64
 				select {
-				case <-ctx.Done():
-					return
-				case id := <-q.jobs:
+				case id = <-q.jobs: // uploads go first
+				default:
 					select {
-					case q.space <- struct{}{}:
-					default:
+					case <-ctx.Done():
+						return
+					case id = <-q.jobs:
+					case id = <-q.bulk:
 					}
-					q.job(ctx, id)
 				}
+				q.job(ctx, id)
 			}
 		})
 	}
@@ -238,10 +262,13 @@ func (q *Queue) Run(ctx context.Context) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	q.stopped = true
-	close(q.done)
 	// These jobs never started; keep their rows pending so startup can recover them.
 	for len(q.jobs) > 0 {
 		<-q.jobs
+		q.pending--
+	}
+	if len(q.wake) > 0 {
+		<-q.wake
 		q.pending--
 	}
 	q.idle.Broadcast()

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -187,6 +188,68 @@ func TestRequerySize(t *testing.T) {
 	}
 	absent(t, e.Storage.ThumbPath("missing.txt"))
 	absent(t, e.Storage.PreviewPath("missing.txt"))
+}
+
+// A redo over more files than the queue's 1024 slots finishes at once; the queue works the
+// backlog in the background, and a fresh upload goes ahead of it instead of being dropped.
+func TestThumbnailsBulkDoesNotBlock(t *testing.T) {
+	e := testutil.New(t)
+	ctx := context.Background()
+	q := thumb.NewQueue(e.Store, e.Storage, 1)
+	u, err := e.Store.UserByName(ctx, "admin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	const bulk = 1100
+	for i := range bulk { // no originals: each bulk job fails quickly, which is fine here
+		if _, err := e.Store.InsertFile(ctx, store.NewFile{UserID: u.ID, Name: fmt.Sprintf("bulk%d.png", i), OriginalName: "bulk.png", Kind: "image", Mime: "image/png", Size: 1}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	s := actions.New(e.Store, e.Storage, q, e.Clock.Now)
+	finished := make(chan error, 1)
+	go func() {
+		r, err := s.Run(ctx, store.Job{Kind: "thumbnails", Params: json.RawMessage(`{"all":true}`)})
+		if err == nil && r.Count != bulk {
+			err = fmt.Errorf("count %d, want %d", r.Count, bulk)
+		}
+		finished <- err
+	}()
+	select {
+	case err := <-finished:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(20 * time.Second):
+		t.Fatal("the action waited on the thumbnail queue")
+	}
+	data, err := os.ReadFile("../thumb/testdata/sample.png")
+	if err != nil {
+		t.Fatal(err)
+	}
+	fresh := fixture(t, e, "fresh.png", "image", string(data), int64(len(data)))
+	q.Enqueue(fresh.ID)
+	runCtx, cancel := context.WithCancel(ctx)
+	done := make(chan struct{})
+	go func() { defer close(done); q.Run(runCtx) }()
+	t.Cleanup(func() { cancel(); <-done })
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		f, err := e.Store.FileByID(ctx, fresh.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if f.ThumbState == "done" {
+			break
+		}
+		if f.ThumbState != "pending" || time.Now().After(deadline) {
+			t.Fatalf("fresh upload thumbnail: %q", f.ThumbState)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if pending, err := e.Store.PendingThumbs(ctx); err != nil || len(pending) < bulk/2 {
+		t.Fatalf("fresh upload waited behind the backlog: %d pending, %v", len(pending), err)
+	}
 }
 
 func TestThumbnailsMissingVsAll(t *testing.T) {

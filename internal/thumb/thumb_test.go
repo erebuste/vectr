@@ -301,21 +301,13 @@ func TestQueueDropsWhenFull(t *testing.T) {
 	}
 }
 
-func TestQueueEnqueueContextDoesNotDrop(t *testing.T) {
+// Backfill never waits, even with every upload slot taken, and its pass still reaches the row.
+func TestQueueBackfillDoesNotDrop(t *testing.T) {
 	env := testutil.New(t)
 	q := thumb.NewQueue(env.Store, env.Storage, 1)
 	for range 1024 {
 		q.Enqueue(-1)
 	}
-	ctx, cancel := context.WithCancel(context.Background())
-	cancel()
-	if err := q.EnqueueContext(ctx, -1); !errors.Is(err, context.Canceled) {
-		t.Fatalf("full queue ignored cancellation: %v", err)
-	}
-	workerCtx, stop := context.WithCancel(context.Background())
-	done := make(chan struct{})
-	go func() { defer close(done); q.Run(workerCtx) }()
-	t.Cleanup(func() { stop(); <-done })
 	// A missing original becomes failed only if the queue actually processes this row.
 	u, err := env.Store.UserByName(context.Background(), "admin")
 	if err != nil {
@@ -325,15 +317,16 @@ func TestQueueEnqueueContextDoesNotDrop(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	submitCtx, timeout := context.WithTimeout(context.Background(), 5*time.Second)
-	defer timeout()
-	if err := q.EnqueueContext(submitCtx, f.ID); err != nil {
-		t.Fatal(err)
-	}
+	q.Backfill()
+	q.Backfill() // shares the queued pass
+	workerCtx, stop := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { defer close(done); q.Run(workerCtx) }()
+	t.Cleanup(func() { stop(); <-done })
 	q.Wait()
 	f, err = env.Store.FileByID(context.Background(), f.ID)
 	if err != nil || f.ThumbState != "failed" {
-		t.Fatalf("queued work dropped: %+v %v", f, err)
+		t.Fatalf("backlog work dropped: %+v %v", f, err)
 	}
 }
 

@@ -112,7 +112,7 @@ func (s *server) runZiplineImport(ctx context.Context, j store.Job) (any, error)
 	}
 	result, err := s.ImportZipline(ctx, ZiplineImport{DatabaseURL: dbURL, UploadsDir: dir, UserID: p.UserID, DryRun: p.DryRun})
 	if !p.DryRun {
-		s.queueThumbs(ctx)
+		s.queueThumbs()
 	}
 	return result, s.importError(j, err, dbURL)
 }
@@ -139,7 +139,7 @@ func (s *server) runVectrImport(ctx context.Context, j store.Job) (any, error) {
 		return nil, errors.New("server settings could not be read")
 	}
 	result, err := s.ImportVectr(ctx, path, *j.UserID, settings)
-	s.queueThumbs(ctx)
+	s.queueThumbs()
 	return result, s.importError(j, err, "")
 }
 
@@ -196,23 +196,10 @@ func (s *server) importError(j store.Job, err error, secret string) error {
 	return importFailed
 }
 
-// queueThumbs sends every pending thumbnail to the queue, waiting for room as the server actions do.
-// ponytail: also re-sends ones already queued (a repeat is wasted work, not harm); track the
-// imported ids if that ever matters.
-func (s *server) queueThumbs(ctx context.Context) {
-	if s.Thumbs == nil {
-		return
-	}
-	ids, err := s.Store.PendingThumbs(ctx)
-	if err != nil {
-		s.Logger.Printf("import: read pending thumbnails: %v", err)
-		return
-	}
-	for _, id := range ids {
-		if err := s.Thumbs.EnqueueContext(ctx, id); err != nil {
-			s.Logger.Printf("import: queue thumbnails: %v", err)
-			return
-		}
+// queueThumbs asks the thumbnail queue for a background pass over every pending row.
+func (s *server) queueThumbs() {
+	if s.Thumbs != nil {
+		s.Thumbs.Backfill()
 	}
 }
 
