@@ -77,6 +77,9 @@ func (s *server) openCounted(w http.ResponseWriter, r *http.Request, f store.Fil
 		linkGone(w) // the row is real; expiry may have removed the bytes first
 		return nil, false
 	}
+	if f.MaxViews != nil { // a view-limited link sends the whole file and counts every GET
+		r.Header.Del("Range")
+	}
 	if r.Method == http.MethodGet && !continuesRange(r.Header.Values("Range")) {
 		counted, err := s.Store.CountView(r.Context(), f.ID)
 		if err != nil {

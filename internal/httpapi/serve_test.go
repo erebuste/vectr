@@ -303,28 +303,23 @@ func TestOptionedFilesNotCached(t *testing.T) {
 	}
 }
 
-// Only a single range with an explicit start > 0 is not a view; anything that could fetch the
-// start of the file is.
+// A view-limited link ignores Range and counts every GET, so later-piece requests cannot read
+// it for free; on /raw too.
 func TestRangeViewRules(t *testing.T) {
 	env := testutil.New(t)
-	for _, c := range []struct {
-		rng     string
-		counted bool
-	}{
-		{"bytes=-100", true},
-		{"bytes=5-9,0-4", true},
-		{"bytes=0-3", true},
-		{"junk", true},
-		{"bytes=5-", false},
-		{"bytes=5-7", false},
-	} {
-		path := upload(t, env, "data.bin", []byte("0123456789"), map[string]string{"X-Vectr-Max-Views": "1"})
-		if res := env.Get(t, path, map[string]string{"Range": c.rng}); res.StatusCode >= 300 && res.StatusCode != 416 {
-			t.Fatalf("%q: status %d", c.rng, res.StatusCode)
-		}
-		res := env.Get(t, path, nil)
-		if counted := res.StatusCode == 404; counted != c.counted {
-			t.Errorf("%q: counted %v, want %v", c.rng, counted, c.counted)
+	for _, rng := range []string{"bytes=-100", "bytes=5-9,0-4", "bytes=0-3", "junk", "bytes=5-", "bytes=1-", "bytes=5-7"} {
+		for _, raw := range []bool{false, true} {
+			path := upload(t, env, "data.bin", []byte("0123456789"), map[string]string{"X-Vectr-Max-Views": "1"})
+			if raw {
+				path = "/raw/" + strings.TrimPrefix(path, "/i/")
+			}
+			res := env.Get(t, path, map[string]string{"Range": rng})
+			if body := readBody(t, res); res.StatusCode != 200 || body != "0123456789" {
+				t.Fatalf("%s %q: status %d body %q, want the whole file", path, rng, res.StatusCode, body)
+			}
+			if res := env.Get(t, path, map[string]string{"Range": rng}); res.StatusCode != 404 {
+				t.Errorf("%s %q: second request status %d, want 404", path, rng, res.StatusCode)
+			}
 		}
 	}
 }

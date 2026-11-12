@@ -239,7 +239,7 @@ func TestTextAndRawCountViews(t *testing.T) {
 			t.Fatalf("%s %v: status %d", s.url, s.hdr, res.StatusCode)
 		}
 	}
-	if f := fileRow(t, env, name); f.Views != 3 {
-		t.Fatalf("views %d, want 3 (viewer, plain and raw; the range is not a view)", f.Views)
+	if f := fileRow(t, env, name); f.Views != 4 {
+		t.Fatalf("views %d, want 4 (viewer, plain, raw and the range: view-limited links count every GET)", f.Views)
 	}
 }

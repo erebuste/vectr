@@ -64,7 +64,7 @@ create request (`POST /api/uploads`). The complete request does not carry them.
 | `X-Vectr-Keep-Name` | `on` or `off` |
 | `X-Vectr-Domain` | one of this server's domains, such as `https://i.tagged.icu` |
 | `X-Vectr-Expires` | a duration such as `7d` or `12h`, or `never` |
-| `X-Vectr-Max-Views` | a whole number of at least 1 |
+| `X-Vectr-Max-Views` | a whole number of at least 1 (such links ignore `Range`: every GET sends the whole file and counts) |
 | `X-Vectr-Password` | the password a viewer must enter |
 
 Leave a header off to use the next default below. An empty header is refused.
