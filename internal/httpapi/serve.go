@@ -40,7 +40,7 @@ func (s *server) liveFile(w http.ResponseWriter, r *http.Request, name string) (
 		return f, false
 	}
 	if (f.ExpiresAt != nil && !s.Now().Before(*f.ExpiresAt)) || (f.MaxViews != nil && f.Views >= *f.MaxViews) {
-		notFound(w)
+		linkGone(w)
 		return f, false
 	}
 	return f, true
@@ -74,7 +74,7 @@ func (s *server) openCounted(w http.ResponseWriter, r *http.Request, f store.Fil
 	fh, err := os.Open(s.Storage.FilePath(f.Name))
 	if err != nil {
 		s.Logger.Printf("serve %s: %v", f.Name, err)
-		notFound(w)
+		linkGone(w) // the row is real; expiry may have removed the bytes first
 		return nil, false
 	}
 	if r.Method == http.MethodGet && !continuesRange(r.Header.Values("Range")) {
@@ -87,7 +87,7 @@ func (s *server) openCounted(w http.ResponseWriter, r *http.Request, f store.Fil
 		}
 		if !counted { // the last view went to someone else; the janitor removes it later
 			fh.Close()
-			notFound(w)
+			linkGone(w)
 			return nil, false
 		}
 	}

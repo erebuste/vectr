@@ -2,10 +2,12 @@ package httpapi_test
 
 import (
 	"bytes"
+	"context"
 	"fmt"
 	"mime/multipart"
 	"net"
 	"net/http"
+	"os"
 	"testing"
 	"time"
 
@@ -249,6 +251,41 @@ func TestLinkGuessRaw(t *testing.T) {
 	wantNotFound(t, e.Get(t, "/raw/missing2", nil))
 	wantRateLimit(t, e.Get(t, path, nil), "Too many requests. Try again in 60 seconds.", "60")
 	wantRateLimit(t, e.Get(t, raw, nil), "Too many requests. Try again in 60 seconds.", "60")
+}
+
+// Real links that are gone (expired, out of views, bytes removed by expiry) 404 without
+// counting as guesses, so shared fetchers such as Discord's can't trip the limit.
+func TestLinkGuessIgnoresRealLinks(t *testing.T) {
+	e := testutil.New(t)
+	live := upload(t, e, "live.txt", []byte("hello"), nil)
+	expired := upload(t, e, "expired.txt", []byte("hello"), nil)
+	used := upload(t, e, "used.txt", []byte("hello"), nil)
+	gone := upload(t, e, "gone.txt", []byte("hello"), nil)
+	ctx := context.Background()
+	for _, q := range []struct{ sql, path string }{
+		{"UPDATE files SET expires_at = now() - interval '1 hour' WHERE name = $1", expired},
+		{"UPDATE files SET max_views = 1, views = 1 WHERE name = $1", used},
+	} {
+		if _, err := e.Store.Pool.Exec(ctx, q.sql, q.path[len("/i/"):]); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Remove(e.Storage.FilePath(gone[len("/i/"):])); err != nil {
+		t.Fatal(err)
+	}
+	rateSettings(t, e, func(st map[string]any) { st["guessMax"] = 2 })
+	for range 3 {
+		for _, p := range []string{expired, used, gone} {
+			wantNotFound(t, e.Get(t, p, nil))
+			wantNotFound(t, e.Get(t, "/raw/"+p[len("/i/"):], nil))
+		}
+	}
+	if res := e.Get(t, live, nil); res.StatusCode != 200 {
+		t.Fatalf("real links counted as misses: %d", res.StatusCode)
+	}
+	wantNotFound(t, e.Get(t, "/i/missing1", nil))
+	wantNotFound(t, e.Get(t, "/raw/missing2", nil))
+	wantRateLimit(t, e.Get(t, live, nil), "Too many requests. Try again in 60 seconds.", "60")
 }
 
 func TestRateLimitLiveChange(t *testing.T) {

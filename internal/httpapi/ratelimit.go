@@ -129,8 +129,9 @@ func (s *server) allowUpload(w http.ResponseWriter, r *http.Request, st store.Ra
 	return ok
 }
 
-// limitFileRoute checks the IP before serving any file-route or /raw request. Only an actual
-// 404 consumes the miss budget; successful viewers create no limiter entries.
+// limitFileRoute checks the IP before serving any file-route or /raw request. Only a 404 for
+// a name that doesn't exist (or a path that isn't a file link) consumes the miss budget; a
+// real link that is gone replies through linkGone. Viewers create no limiter entries.
 func (s *server) limitFileRoute(w http.ResponseWriter, r *http.Request, st store.RateLimitSettings) (http.ResponseWriter, bool) {
 	key := s.clientIP(r)
 	if ip, err := rateIP(key); err == nil {
@@ -153,12 +154,21 @@ type missWriter struct {
 	miss        func()
 }
 
+// linkGone replies 404 for a link that exists but can no longer be shown (expired, out of
+// views, bytes already removed). It is not a guess, so it never counts as a miss.
+func linkGone(w http.ResponseWriter) {
+	if m, ok := w.(*missWriter); ok {
+		m.miss = nil
+	}
+	notFound(w)
+}
+
 func (w *missWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
 
 func (w *missWriter) WriteHeader(status int) {
 	if !w.wroteHeader && status >= 200 {
 		w.wroteHeader = true
-		if status == http.StatusNotFound {
+		if status == http.StatusNotFound && w.miss != nil {
 			w.miss()
 		}
 	}
