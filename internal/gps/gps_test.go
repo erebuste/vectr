@@ -13,6 +13,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/tagged/vectr/internal/gps"
 )
@@ -430,4 +431,132 @@ func TestStripLimitsMetadata(t *testing.T) {
 	exif := bytes.Index(orig, []byte("eXIf")) - 4
 	big := append(append(bytes.Clone(orig[:exif]), chunk...), orig[exif+12+tiffLen:]...)
 	refused(t, "over 1 MiB of EXIF", big)
+}
+
+// pngWith is gps.png with its eXIf chunk replaced by one holding tiff.
+func pngWith(t *testing.T, tiff []byte) []byte {
+	t.Helper()
+	orig := readFixture(t, "gps.png")
+	chunk := append(binary.BigEndian.AppendUint32(nil, uint32(len(tiff))), "eXIf"...)
+	chunk = append(chunk, tiff...)
+	chunk = binary.BigEndian.AppendUint32(chunk, crc32.ChecksumIEEE(chunk[4:]))
+	exif := bytes.Index(orig, []byte("eXIf")) - 4
+	return append(append(bytes.Clone(orig[:exif]), chunk...), orig[exif+12+tiffLen:]...)
+}
+
+// A GPS IFD with 50,000 entries (each with its own value) fits in 1 MiB; it is refused at once
+// instead of costing a quadratic overlap check.
+func TestStripManyEntries(t *testing.T) {
+	const n = 50000
+	le := binary.LittleEndian
+	gpsAt := 26
+	values := gpsAt + 2 + 12*n + 4
+	tiff := make([]byte, values+5*n)
+	copy(tiff, "II*\x00")
+	le.PutUint32(tiff[4:], 8)
+	le.PutUint16(tiff[8:], 1)
+	le.PutUint16(tiff[10:], 0x8825)
+	le.PutUint16(tiff[12:], 4)
+	le.PutUint32(tiff[14:], 1)
+	le.PutUint32(tiff[18:], uint32(gpsAt))
+	le.PutUint16(tiff[gpsAt:], n)
+	for i := range n {
+		e := gpsAt + 2 + 12*i
+		le.PutUint16(tiff[e:], uint16(i))
+		le.PutUint16(tiff[e+2:], 2) // ASCII, 5 bytes: out of line
+		le.PutUint32(tiff[e+4:], 5)
+		le.PutUint32(tiff[e+8:], uint32(values+5*i))
+	}
+	start := time.Now()
+	refused(t, "50000 GPS entries", pngWith(t, tiff))
+	if d := time.Since(start); d > time.Second {
+		t.Fatalf("took %v", d)
+	}
+}
+
+// richTIFF has every structure Strip must not clear (little-endian):
+//
+//	IFD0 8..62: Make → 200, SubIFDs → 120, Exif IFD → 70, GPS IFD → 150
+//	Exif IFD 70..100: UserComment → 208, Interop → 100
+//	Interop 100..118: InteroperabilityIndex "R98" inline
+//	SubIFD 120..138: ImageDescription → 216
+//	GPS IFD 150..168: GPSLatitude → 224..248
+func richTIFF() []byte {
+	le := binary.LittleEndian
+	t := make([]byte, 248)
+	copy(t, "II*\x00")
+	le.PutUint32(t[4:], 8)
+	entry := func(at int, tag, typ uint16, count, val uint32) {
+		le.PutUint16(t[at:], tag)
+		le.PutUint16(t[at+2:], typ)
+		le.PutUint32(t[at+4:], count)
+		le.PutUint32(t[at+8:], val)
+	}
+	le.PutUint16(t[8:], 4)
+	entry(10, 0x010F, 2, 6, 200)
+	entry(22, 0x014A, 4, 1, 120)
+	entry(34, 0x8769, 4, 1, 70)
+	entry(46, 0x8825, 4, 1, 150)
+	le.PutUint16(t[70:], 2)
+	entry(72, 0x9286, 7, 8, 208)
+	entry(84, 0xA005, 4, 1, 100)
+	le.PutUint16(t[100:], 1)
+	entry(102, 0x0001, 2, 4, 0)
+	copy(t[110:], "R98\x00")
+	le.PutUint16(t[120:], 1)
+	entry(122, 0x010E, 2, 8, 216)
+	le.PutUint16(t[150:], 1)
+	entry(152, 0x0002, 5, 3, 224)
+	copy(t[200:], "Vectr\x00")
+	copy(t[208:], "comment!")
+	copy(t[216:], "picture\x00")
+	copy(t[224:], latitude(binary.LittleEndian))
+	return t
+}
+
+func TestStripRich(t *testing.T) {
+	changed, got, err := strip(t, jpegWith(t, richTIFF()))
+	if !changed || err != nil || bytes.Contains(got, latitude(binary.LittleEndian)) {
+		t.Fatalf("Strip: %v %v", changed, err)
+	}
+	for _, kept := range []string{"Vectr\x00", "comment!", "picture\x00", "R98\x00"} {
+		if !bytes.Contains(got, []byte(kept)) {
+			t.Fatalf("%q was cleared", kept)
+		}
+	}
+}
+
+// GPS ranges may not overlap any walked structure or value, and nothing may overlap the IFD0
+// bytes that removing the GPS pointer rewrites.
+func TestStripRefusesOverlaps(t *testing.T) {
+	le := binary.LittleEndian
+	u16 := func(at int, v uint16) func([]byte) { return func(b []byte) { le.PutUint16(b[at:], v) } }
+	u32 := func(at int, v uint32) func([]byte) { return func(b []byte) { le.PutUint32(b[at:], v) } }
+	lat := func(count, at uint32) []func([]byte) { return []func([]byte){u32(156, count), u32(160, at)} }
+	for name, edits := range map[string][]func([]byte){
+		"GPS value in the Exif IFD":     lat(3, 76),
+		"GPS value in the Interop IFD":  lat(3, 104),
+		"GPS value in the SubIFD":       lat(3, 124),
+		"GPS value on Make":             lat(1, 198),
+		"GPS value on UserComment":      lat(1, 210),
+		"GPS value on ImageDescription": lat(1, 218),
+		"GPS IFD on UserComment":        {u32(54, 204)},
+		"Make value inside IFD0":        {u32(18, 40)},
+		"UserComment inside IFD0":       {u32(80, 30)},
+		"Exif IFD aliases IFD0":         {u32(42, 8)},
+		"Interop aliases the SubIFD":    {u32(92, 120)},
+		"SubIFDs count 0":               {u32(26, 0)},
+		"SubIFDs count 9":               {u32(26, 9), u32(30, 200)},
+		"SubIFDs type SHORT":            {u16(24, 3)},
+		"Interop type SHORT":            {u16(86, 3)},
+		"Interop count 2":               {u32(88, 2)},
+		"SubIFD entry of unknown type":  {u16(124, 99)},
+		"SubIFD value past the end":     {u32(130, 245)},
+	} {
+		tiff := richTIFF()
+		for _, edit := range edits {
+			edit(tiff)
+		}
+		refused(t, name, jpegWith(t, tiff))
+	}
 }
