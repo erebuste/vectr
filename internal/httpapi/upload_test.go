@@ -4,12 +4,15 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"io"
 	"mime/multipart"
 	"net/http"
 	"net/url"
 	"os"
+	"path/filepath"
 	"regexp"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -481,5 +484,86 @@ func TestMeReportsUploadSettings(t *testing.T) {
 	m := decode(t, get(t, c, env.URL+"/api/me"))
 	if m["linkBaseUrl"] != "https://i.tagged.icu" || m["maxUploadBytes"] != float64(10737418240) || m["chunkBytes"] != float64(16777216) {
 		t.Fatalf("me %v", m)
+	}
+}
+
+func convertFixture(t *testing.T, path string) []byte {
+	t.Helper()
+	b, err := os.ReadFile(filepath.Join("..", path))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
+}
+
+func TestUploadConvertsWebp(t *testing.T) {
+	env := testutil.New(t, func(d *httpapi.Deps) { d.Thumbs = nil }) // server default: png
+	status, reply := env.Upload(t, env.AdminToken, "photo.webp", convertFixture(t, "convert/testdata/photo.webp"), nil)
+	if status != 200 {
+		t.Fatalf("%d %v", status, reply)
+	}
+	name := nameOf(t, reply)
+	if !strings.HasSuffix(name, ".png") || !strings.HasSuffix(reply["url"].(string), ".png") {
+		t.Fatalf("reply %v", reply)
+	}
+	res := env.Get(t, "/i/"+name, nil)
+	body, _ := io.ReadAll(res.Body)
+	if res.StatusCode != 200 || res.Header.Get("Content-Type") != "image/png" || !bytes.HasPrefix(body, []byte("\x89PNG")) {
+		t.Fatalf("GET %d %q", res.StatusCode, res.Header.Get("Content-Type"))
+	}
+	f := fileRow(t, env, name)
+	if f.OriginalName != "photo.png" || f.Mime != "image/png" || f.Size != int64(len(body)) {
+		t.Fatalf("row %+v", f)
+	}
+	assertTmpEmpty(t, env)
+}
+
+func TestUploadConvertFailureKeepsOriginal(t *testing.T) {
+	env := testutil.New(t, func(d *httpapi.Deps) {
+		d.Thumbs = nil
+		d.Convert = func(context.Context, string, string, string) (string, error) { return "", errors.New("boom") }
+	})
+	orig := convertFixture(t, "convert/testdata/photo.webp")
+	status, reply := env.Upload(t, env.AdminToken, "photo.webp", orig, nil)
+	if status != 200 {
+		t.Fatalf("%d %v", status, reply)
+	}
+	name := nameOf(t, reply)
+	if !strings.HasSuffix(name, ".webp") || !bytes.Equal(storedBytes(t, env, reply), orig) {
+		t.Fatalf("stored %s changed", name)
+	}
+	if f := fileRow(t, env, name); f.OriginalName != "photo.webp" || f.Mime != "image/webp" {
+		t.Fatalf("row %+v", f)
+	}
+	assertTmpEmpty(t, env)
+}
+
+func TestUploadConvertSkips(t *testing.T) {
+	var calls atomic.Int32
+	env := testutil.New(t, func(d *httpapi.Deps) {
+		d.Thumbs = nil
+		d.Convert = func(context.Context, string, string, string) (string, error) {
+			calls.Add(1)
+			return "", errors.New("must not be called")
+		}
+	})
+	webp := convertFixture(t, "convert/testdata/photo.webp")
+	for _, c := range []struct {
+		name    string
+		body    []byte
+		headers map[string]string
+	}{
+		{"anim.gif", convertFixture(t, "thumb/testdata/sample.gif"), nil},
+		{"clip.mp4", convertFixture(t, "thumb/testdata/sample.mp4"), nil},
+		{"shot.png", pngBytes, nil},
+		{"photo.webp", webp, map[string]string{"X-Vectr-Convert": "off"}},
+		{"photo.webp", webp, map[string]string{"X-Vectr-Convert": "webp"}},
+	} {
+		if status, reply := env.Upload(t, env.AdminToken, c.name, c.body, c.headers); status != 200 {
+			t.Fatalf("%s: %d %v", c.name, status, reply)
+		}
+	}
+	if n := calls.Load(); n != 0 {
+		t.Fatalf("Convert called %d times", n)
 	}
 }

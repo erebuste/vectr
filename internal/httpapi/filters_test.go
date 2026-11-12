@@ -23,6 +23,9 @@ func putSettings(t *testing.T, env *testutil.Env, change func(map[string]any)) {
 	adminRequest(t, env.Login(t, "admin", "admin-password"), "PUT", env.URL+"/api/admin/settings", settingsBody(t, in), 204)
 }
 
+// convertOff keeps GPS tests' JPEGs from being converted to the server's default PNG.
+var convertOff = map[string]string{"X-Vectr-Convert": "off"}
+
 func gpsFixture(t *testing.T, name string) []byte {
 	t.Helper()
 	b, err := os.ReadFile(filepath.Join("..", "gps", "testdata", name))
@@ -54,7 +57,7 @@ func TestUploadStripsGPSWhenOn(t *testing.T) {
 	}
 	wantBytes, _ := os.ReadFile(want)
 	for _, name := range []string{"shot.jpg", "shot"} { // by extension, and sniffed
-		status, reply := env.Upload(t, env.AdminToken, name, orig, nil)
+		status, reply := env.Upload(t, env.AdminToken, name, orig, convertOff)
 		if status != 200 {
 			t.Fatalf("%s: %d %v", name, status, reply)
 		}
@@ -71,7 +74,7 @@ func TestUploadStripsGPSWhenOn(t *testing.T) {
 func TestUploadKeepsGPSWhenOff(t *testing.T) {
 	env := testutil.New(t, func(d *httpapi.Deps) { d.Thumbs = nil })
 	orig := gpsFixture(t, "gps.jpg")
-	status, reply := env.Upload(t, env.AdminToken, "shot.jpg", orig, nil)
+	status, reply := env.Upload(t, env.AdminToken, "shot.jpg", orig, convertOff)
 	if status != 200 {
 		t.Fatalf("%d %v", status, reply)
 	}
@@ -104,7 +107,7 @@ func TestUploadGPSFailureKeepsFile(t *testing.T) {
 	env := testutil.New(t, func(d *httpapi.Deps) { d.Thumbs = nil; d.Logger = log.New(&logs, "", 0) })
 	putSettings(t, env, func(in map[string]any) { in["stripGps"] = true })
 	orig := gpsFixture(t, "truncated.jpg")
-	status, reply := env.Upload(t, env.AdminToken, "broken.jpg", orig, nil)
+	status, reply := env.Upload(t, env.AdminToken, "broken.jpg", orig, convertOff)
 	if status != 200 {
 		t.Fatalf("%d %v", status, reply)
 	}

@@ -11,6 +11,7 @@ import (
 	"mime/multipart"
 	"net/http"
 	"os"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strconv"
@@ -218,6 +219,10 @@ func (s *server) saveFailed(w http.ResponseWriter, what string, err error) {
 
 var extRe = regexp.MustCompile(`^[a-z0-9]{1,10}$`)
 
+// convertTargetMime maps each conversion target to its MIME type; "off" and "" (split uploads
+// created before conversion existed) are absent, so they convert nothing.
+var convertTargetMime = map[string]string{"png": "image/png", "jpg": "image/jpeg", "webp": "image/webp"}
+
 // finalize is the one place a stored upload (tmpPath, already in TmpDir) becomes a file: it
 // picks the extension and MIME type, inserts the row under a name in opts.NameFormat (st is
 // the request's settings snapshot) and moves the file into place. On any error the temp file
@@ -238,6 +243,26 @@ func (s *server) finalize(ctx context.Context, user store.User, tmpPath, origina
 	if st.StripGPS && kind == "image" {
 		if _, err := gps.Strip(tmpPath); err != nil { // the file is stored as uploaded
 			s.Logger.Printf("upload: remove GPS from %q: %v", originalName, err)
+		}
+	}
+	if target, ok := convertTargetMime[opts.Convert]; ok && kind == "image" && mt != target {
+		out, err := s.Convert(ctx, tmpPath, filepath.Dir(tmpPath), opts.Convert)
+		var info os.FileInfo
+		if err == nil {
+			if info, err = os.Stat(out); err != nil {
+				os.Remove(out)
+			}
+		}
+		if err != nil { // the file is stored as uploaded
+			s.Logger.Printf("upload: convert %q to %s: %v", originalName, opts.Convert, err)
+		} else {
+			os.Remove(tmpPath)
+			tmpPath, mt, size = out, target, info.Size()
+			if i := strings.LastIndex(originalName, "."); i >= 0 && ext != "" {
+				originalName = originalName[:i]
+			}
+			ext = "." + opts.Convert
+			originalName += ext
 		}
 	}
 	now := s.Now()

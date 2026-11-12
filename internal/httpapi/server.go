@@ -2,6 +2,7 @@
 package httpapi
 
 import (
+	"context"
 	"encoding/json"
 	"io/fs"
 	"log"
@@ -13,6 +14,7 @@ import (
 	"time"
 
 	"github.com/tagged/vectr/internal/config"
+	"github.com/tagged/vectr/internal/convert"
 	"github.com/tagged/vectr/internal/storage"
 	"github.com/tagged/vectr/internal/store"
 )
@@ -29,6 +31,9 @@ type Deps struct {
 	RemoveAll func(path string) error             // nil: os.RemoveAll
 	Thumbs    interface{ Enqueue(int64) }         // nil: thumbnail generation disabled
 	Panel     fs.FS                               // nil, or an FS with no index.html: panel is not built in
+
+	// Convert writes src as target into a new file in dstDir. nil: convert.Image
+	Convert func(ctx context.Context, src, dstDir, target string) (string, error)
 }
 
 type server struct {
@@ -53,6 +58,9 @@ func New(d Deps) http.Handler {
 	}
 	if d.RemoveAll == nil {
 		d.RemoveAll = os.RemoveAll
+	}
+	if d.Convert == nil {
+		d.Convert = convert.Image
 	}
 	s := &server{Deps: d, throttle: NewThrottle(d.Now), unlockThrottle: NewThrottle(d.Now), registerThrottle: NewThrottle(d.Now)}
 	mux := http.NewServeMux()
