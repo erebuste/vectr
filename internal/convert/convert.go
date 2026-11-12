@@ -9,10 +9,19 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/tagged/vectr/internal/procutil"
+)
+
+const maxPixels = 100_000_000 // larger images are stored unconverted
+
+var (
+	slots  = make(chan struct{}, 2) // conversions running at once
+	sizeRe = regexp.MustCompile(`width=(\d{1,9})\|(?:coded_)?height=(\d{1,9})`)
 )
 
 // Image writes src's first frame as target ("png", "jpg" or "webp") to a new temp file in dstDir
@@ -37,10 +46,24 @@ func Image(ctx context.Context, src, dstDir, target string) (string, error) {
 	}
 	ctx, cancel := context.WithTimeout(ctx, 60*time.Second)
 	defer cancel()
+	select { // decoders take a lot of memory and CPU: only a few conversions at a time
+	case slots <- struct{}{}:
+		defer func() { <-slots }()
+	case <-ctx.Done():
+		return "", fmt.Errorf("waiting for a conversion slot: %w", ctx.Err())
+	}
 	groups, err := run(ctx, "ffprobe", "-hide_banner", "-loglevel", "error", "-protocol_whitelist", "file",
-		"-show_entries", "stream_group=type", "-of", "csv=p=0", "-i", src)
+		"-show_entries", "stream=width,height:stream_group=type:stream_group_components", "-of", "compact", "-i", src)
 	if err != nil {
 		return "", err
+	}
+	// Every size the probe reports, a tile grid's whole size included, is read from headers only.
+	for _, m := range sizeRe.FindAllStringSubmatch(groups, -1) {
+		w, _ := strconv.ParseInt(m[1], 10, 64)
+		h, _ := strconv.ParseInt(m[2], 10, 64)
+		if w*h > maxPixels {
+			return "", fmt.Errorf("image is %d×%d, over the %d megapixels conversion limit", w, h, maxPixels/1_000_000)
+		}
 	}
 	out, err := tempFile(dstDir, target) // the extension picks ffmpeg's encoder
 	if err != nil {
@@ -70,7 +93,7 @@ func Image(ctx context.Context, src, dstDir, target string) (string, error) {
 	}
 	if err == nil && src != out {
 		args := append([]string{"-nostdin", "-hide_banner", "-loglevel", "error", "-y", "-protocol_whitelist", "file",
-			"-i", src, "-frames:v", "1", "-update", "1"}, quality...)
+			"-threads", "1", "-i", src, "-frames:v", "1", "-update", "1", "-threads", "1"}, quality...)
 		_, err = run(ctx, "ffmpeg", append(args, out)...)
 	}
 	if err == nil {

@@ -1,8 +1,12 @@
 package convert_test
 
 import (
+	"bytes"
+	"compress/zlib"
 	"context"
+	"encoding/binary"
 	"errors"
+	"hash/crc32"
 	"image"
 	"image/jpeg"
 	"image/png"
@@ -10,6 +14,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -178,4 +183,38 @@ func TestImageTileGridHeifDecFails(t *testing.T) {
 		}
 		checkEmpty(t, dir)
 	}
+}
+
+// hugePNG is a valid-looking grayscale PNG header for w×h pixels with one row of data: the
+// probe reads the size without decoding the image.
+func hugePNG(t *testing.T, w, h uint32) string {
+	t.Helper()
+	chunk := func(typ string, data []byte) []byte {
+		b := binary.BigEndian.AppendUint32(nil, uint32(len(data)))
+		b = append(append(b, typ...), data...)
+		return binary.BigEndian.AppendUint32(b, crc32.ChecksumIEEE(append([]byte(typ), data...)))
+	}
+	ihdr := binary.BigEndian.AppendUint32(binary.BigEndian.AppendUint32(nil, w), h)
+	ihdr = append(ihdr, 1, 0, 0, 0, 0) // bit depth 1, grayscale
+	var z bytes.Buffer
+	zw := zlib.NewWriter(&z)
+	zw.Write(make([]byte, 1+(w+7)/8))
+	zw.Close()
+	b := append([]byte("\x89PNG\r\n\x1a\n"), chunk("IHDR", ihdr)...)
+	b = append(append(b, chunk("IDAT", z.Bytes())...), chunk("IEND", nil)...)
+	path := filepath.Join(t.TempDir(), "huge.png")
+	if err := os.WriteFile(path, b, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+// A decompression bomb (here 20000×10000, 200 megapixels) is refused before any decoding.
+func TestImageRefusesHugeImages(t *testing.T) {
+	dir := t.TempDir()
+	_, err := convert.Image(context.Background(), hugePNG(t, 20000, 10000), dir, "jpg")
+	if err == nil || !strings.Contains(err.Error(), "megapixels") {
+		t.Fatalf("err %v, want a size refusal", err)
+	}
+	checkEmpty(t, dir)
 }
