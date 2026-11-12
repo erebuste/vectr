@@ -56,7 +56,7 @@ func newInvite(t *testing.T, e *testutil.Env, c *http.Client, body string) strin
 	if err != nil || len(b) != 16 {
 		t.Fatalf("invalid code %q: %v", code, err)
 	}
-	if m["url"] != e.URL+"/register?invite="+code {
+	if u, _ := m["url"].(string); !strings.HasPrefix(u, "https://") || !strings.HasSuffix(u, "/register?invite="+code) {
 		t.Fatalf("invite URL: %v", m)
 	}
 	if body == "{}" && m["expiresAt"] != nil {
@@ -452,6 +452,10 @@ func TestInviteRequestOrigin(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// Without any domain configured the request's origin is the fallback.
+	if _, err := e.Store.Pool.Exec(context.Background(), "DELETE FROM domains"); err != nil {
+		t.Fatal(err)
+	}
 	// Exercise the handler over HTTP to distinguish TLS from trusted forwarding.
 	for _, trusted := range []bool{false, true} {
 		cfg := httpapi.Deps{Store: e.Store, Storage: e.Storage, Now: e.Clock.Now}
@@ -697,5 +701,33 @@ func TestAdminPasswordResetRevokesUploadTokens(t *testing.T) {
 	adminRequest(t, a, "PATCH", endpoint, `{"password":"replacement-password"}`, 204)
 	if status, _ := e.Upload(t, token, "b.txt", []byte("b"), nil); status != 401 {
 		t.Fatalf("after password reset: upload status %d, want 401", status)
+	}
+}
+
+// The invite link uses the configured primary domain, not the request's Host header.
+func TestInviteURLUsesPrimaryDomain(t *testing.T) {
+	e := testutil.New(t)
+	ctx := context.Background()
+	if err := e.Store.AddDomain(ctx, "https://files.example"); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.Store.SetPrimary(ctx, "https://files.example"); err != nil {
+		t.Fatal(err)
+	}
+	a := e.Login(t, "admin", "admin-password")
+	req, _ := http.NewRequest("POST", e.URL+"/api/admin/invites", strings.NewReader("{}"))
+	req.Header.Set("X-Requested-With", "vectr")
+	for _, ck := range a.Jar.Cookies(req.URL) {
+		req.AddCookie(ck)
+	}
+	req.Host = "evil.example"
+	res, err := e.Client.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer res.Body.Close()
+	m := decode(t, res)
+	if res.StatusCode != 201 || m["url"] != "https://files.example/register?invite="+m["code"].(string) {
+		t.Fatalf("status %d invite %v", res.StatusCode, m)
 	}
 }

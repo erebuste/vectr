@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/tagged/vectr/internal/store"
@@ -17,6 +18,17 @@ import (
 func (s *server) adminFailed(w http.ResponseWriter, operation string, err error) {
 	s.Logger.Printf("admin %s: %v", operation, err)
 	writeError(w, http.StatusInternalServerError, "Something went wrong.")
+}
+
+// inviteOrigin is the primary domain; only without one does it trust the request's Host.
+func (s *server) inviteOrigin(r *http.Request) string {
+	domains, err := s.Store.Domains(r.Context())
+	if err == nil {
+		if primary, err := effectiveDomain(domains, store.User{}); err == nil {
+			return strings.TrimSuffix(primary, "/")
+		}
+	}
+	return s.requestOrigin(r)
 }
 
 func (s *server) requestOrigin(r *http.Request) string {
@@ -54,7 +66,7 @@ func (s *server) createInvite(w http.ResponseWriter, r *http.Request) {
 		s.adminFailed(w, "create invite", err)
 		return
 	}
-	writeJSON(w, http.StatusCreated, map[string]any{"code": code, "url": s.requestOrigin(r) + "/register?invite=" + code, "expiresAt": expiresAt})
+	writeJSON(w, http.StatusCreated, map[string]any{"code": code, "url": s.inviteOrigin(r) + "/register?invite=" + code, "expiresAt": expiresAt})
 }
 
 func (s *server) listInvites(w http.ResponseWriter, r *http.Request) {
