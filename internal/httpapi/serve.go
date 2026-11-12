@@ -52,11 +52,12 @@ func (s *server) serveFile(w http.ResponseWriter, r *http.Request, name, route s
 	if !ok {
 		return
 	}
-	if f.Kind == "text" && acceptsHTML(r) {
+	download := r.URL.Query().Get("download") == "1"
+	if f.Kind == "text" && acceptsHTML(r) && !download {
 		s.serveText(w, r, f, route)
 		return
 	}
-	s.serveBytes(w, r, f, route, false)
+	s.serveBytes(w, r, f, route, download)
 }
 
 // openCounted applies the password check and the view count, then opens the file.
@@ -112,22 +113,32 @@ func (s *server) serveBytes(w http.ResponseWriter, r *http.Request, f store.File
 	h.Set("X-Content-Type-Options", "nosniff")
 	h.Set("Content-Security-Policy", "sandbox")
 	setFileCache(h, f)
-	switch name := f.OriginalName; {
-	case f.KeepName && name != "" && download:
-		h.Set("Content-Disposition", contentDisposition("attachment", name))
-	case f.KeepName && name != "":
-		h.Set("Content-Disposition", contentDisposition("inline", name))
+	keep := f.KeepName && f.OriginalName != ""
+	name := f.Name
+	if keep {
+		name = f.OriginalName
+	}
+	switch {
 	case download:
-		h.Set("Content-Disposition", fmt.Sprintf("attachment; filename=%q", f.Name))
+		h.Set("Content-Disposition", contentDisposition("attachment", name))
+	case keep:
+		h.Set("Content-Disposition", contentDisposition("inline", name))
 	}
 	s.mirrorRawCookie(w, r, f)
 	http.ServeContent(w, r, "", f.CreatedAt, fh)
 }
 
 // contentDisposition is a header-safe Content-Disposition: control characters (CR/LF) and
-// non-ASCII names are percent-encoded as RFC 2231 filename*, quotes are escaped.
+// non-ASCII names are percent-encoded as RFC 2231 filename*, quotes are escaped. An empty
+// name gives the bare disposition.
 func contentDisposition(disposition, name string) string {
-	return mime.FormatMediaType(disposition, map[string]string{"filename": name})
+	if name == "" {
+		return disposition
+	}
+	if v := mime.FormatMediaType(disposition, map[string]string{"filename": name}); v != "" {
+		return v
+	}
+	return disposition // ponytail: unreachable for these fixed dispositions; never send an empty header
 }
 
 func setFileCache(h http.Header, f store.File) {

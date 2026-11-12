@@ -188,7 +188,7 @@ func TestRawDownload(t *testing.T) {
 	if res.StatusCode != 200 {
 		t.Fatalf("status %d", res.StatusCode)
 	}
-	want := `attachment; filename="` + name + `"`
+	want := "attachment; filename=" + name
 	if got := res.Header.Get("Content-Disposition"); got != want {
 		t.Fatalf("Content-Disposition %q, want %q", got, want)
 	}

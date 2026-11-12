@@ -471,3 +471,27 @@ func TestKeepNameConverted(t *testing.T) {
 	}
 	wantDisposition(t, res, "inline", "photo.png")
 }
+
+func TestFileRouteDownload(t *testing.T) {
+	env := testutil.New(t)
+	html := map[string]string{"Accept": "text/html"}
+	img := upload(t, env, "shot.png", pngBytes, nil)
+	res := env.Get(t, img+"?download=1", nil)
+	if body := readBody(t, res); res.StatusCode != 200 || body != string(pngBytes) {
+		t.Fatalf("image: status %d", res.StatusCode)
+	}
+	wantDisposition(t, res, "attachment", strings.TrimPrefix(img, "/i/"))
+
+	img = upload(t, env, "shot.png", pngBytes, keepName)
+	res = env.Get(t, img+"?download=1", html)
+	readBody(t, res)
+	wantDisposition(t, res, "attachment", "shot.png")
+
+	txt := upload(t, env, "notes.txt", []byte("hello\n"), keepName)
+	res = env.Get(t, txt+"?download=1", html) // skips the text viewer
+	if body := readBody(t, res); res.StatusCode != 200 || body != "hello\n" ||
+		res.Header.Get("Content-Type") != "text/plain; charset=utf-8" {
+		t.Fatalf("text: status %d type %q body %q", res.StatusCode, res.Header.Get("Content-Type"), body)
+	}
+	wantDisposition(t, res, "attachment", "notes.txt")
+}
