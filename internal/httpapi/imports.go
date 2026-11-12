@@ -7,6 +7,7 @@ import (
 	"errors"
 	"net/http"
 	"os"
+	"path/filepath"
 	"strings"
 	"syscall"
 
@@ -56,6 +57,12 @@ func (s *server) startZiplineImport(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusServiceUnavailable, "Imports are unavailable.")
 		return
 	}
+	dir, ok := s.importFolder(in.UploadsDir)
+	if !ok {
+		writeError(w, http.StatusBadRequest, s.outsideImportRoot())
+		return
+	}
+	in.UploadsDir = dir
 	u, err := s.Store.UserByName(r.Context(), in.User)
 	if errors.Is(err, store.ErrNotFound) {
 		writeError(w, http.StatusBadRequest, "No such user.")
@@ -99,7 +106,11 @@ func (s *server) runZiplineImport(ctx context.Context, j store.Job) (any, error)
 		return nil, jobs.SafeError("Imports are unavailable.")
 	}
 	dbURL := v.(string)
-	result, err := s.ImportZipline(ctx, ZiplineImport{DatabaseURL: dbURL, UploadsDir: p.UploadsDir, UserID: p.UserID, DryRun: p.DryRun})
+	dir, ok := s.importFolder(p.UploadsDir) // again: it may have become a symlink since
+	if !ok {
+		return nil, jobs.SafeError(s.outsideImportRoot())
+	}
+	result, err := s.ImportZipline(ctx, ZiplineImport{DatabaseURL: dbURL, UploadsDir: dir, UserID: p.UserID, DryRun: p.DryRun})
 	if !p.DryRun {
 		s.queueThumbs(ctx)
 	}
@@ -130,6 +141,33 @@ func (s *server) runVectrImport(ctx context.Context, j store.Job) (any, error) {
 	result, err := s.ImportVectr(ctx, path, *j.UserID, settings)
 	s.queueThumbs(ctx)
 	return result, s.importError(j, err, "")
+}
+
+// importFolder is dir with symlinks resolved, if that is the import root (also resolved) or a
+// folder inside it. The panel's Zipline import reads only there: with an admin-supplied
+// database, any other readable folder (/proc/self, say) would become downloadable files.
+// Each file inside is then opened through os.Root, never following symlinks.
+func (s *server) importFolder(dir string) (string, bool) {
+	root, err := filepath.EvalSymlinks(s.Config.ImportRoot)
+	if err != nil || !filepath.IsAbs(dir) {
+		return "", false
+	}
+	resolved, err := filepath.EvalSymlinks(dir)
+	if err != nil {
+		return "", false
+	}
+	rel, err := filepath.Rel(root, resolved)
+	if err != nil || !filepath.IsLocal(rel) {
+		return "", false
+	}
+	if info, err := os.Stat(resolved); err != nil || !info.IsDir() {
+		return "", false
+	}
+	return resolved, true
+}
+
+func (s *server) outsideImportRoot() string {
+	return "The uploads folder must be inside " + s.Config.ImportRoot + "."
 }
 
 // uploadID is a lower-case UUID, as the database prints upload ids.

@@ -18,7 +18,11 @@ type Config struct {
 	AdminUser      string
 	AdminPassword  string
 	TrustedProxies []*net.IPNet // peers whose X-Forwarded-For is believed
+	ImportRoot     string       // the panel's Zipline import reads only below this folder
 }
+
+// DefaultImportRoot is where the Compose file mounts Zipline's uploads for the panel import.
+const DefaultImportRoot = "/import"
 
 func Load() (Config, error) {
 	c := Config{
@@ -27,6 +31,7 @@ func Load() (Config, error) {
 		Listen:        env("LISTEN", ":8200"),
 		AdminUser:     os.Getenv("VECTR_ADMIN_USER"),
 		AdminPassword: os.Getenv("VECTR_ADMIN_PASSWORD"),
+		ImportRoot:    env("VECTR_IMPORT_ROOT", DefaultImportRoot),
 	}
 	if c.DatabaseURL == "" {
 		return c, errors.New("DATABASE_URL is not set")

@@ -183,7 +183,7 @@ func TestImportVectrFailureDeletesZipAndKeepsPartial(t *testing.T) {
 
 // zipline makes a Zipline v4.3.2 database (the zipline package's test schema) holding one file
 // and returns its URL and uploads folder.
-func ziplineSource(t *testing.T) (string, string, *pgxpool.Pool) {
+func ziplineSource(t *testing.T, root string) (string, string, *pgxpool.Pool) {
 	t.Helper()
 	ctx := context.Background()
 	zURL := testutil.NewDatabase(t)
@@ -204,7 +204,10 @@ func ziplineSource(t *testing.T) (string, string, *pgxpool.Pool) {
 		VALUES ('zl1', $1, $1, 'zl1.png', 'shot.png', $2, 'image/png')`, created, len(pngBytes)); err != nil {
 		t.Fatal(err)
 	}
-	uploads := t.TempDir()
+	uploads := filepath.Join(root, "zipline-uploads")
+	if err := os.Mkdir(uploads, 0o755); err != nil {
+		t.Fatal(err)
+	}
 	if err := os.WriteFile(filepath.Join(uploads, "zl1.png"), pngBytes, 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -218,8 +221,9 @@ func ziplineBody(databaseURL, uploads string, dry bool) []byte {
 
 func TestZiplineImportFromPanel(t *testing.T) {
 	ctx := context.Background()
-	env := testutil.New(t)
-	zURL, uploads, z := ziplineSource(t)
+	root := t.TempDir()
+	env := testutil.New(t, func(d *httpapi.Deps) { d.Config.ImportRoot = root })
+	zURL, uploads, z := ziplineSource(t, root)
 	a := env.Login(t, "admin", "admin-password")
 
 	status, b := importReq(t, a, "POST", env.URL+"/api/admin/imports/zipline", ziplineBody(zURL, uploads, true), nil)
@@ -313,9 +317,10 @@ func (l *lockedBuffer) String() string {
 func TestZiplineImportUrlNotEchoed(t *testing.T) {
 	ctx := context.Background()
 	logs := &lockedBuffer{}
-	env := testutil.New(t, func(d *httpapi.Deps) { d.Logger = log.New(logs, "", 0) })
+	root := t.TempDir()
+	env := testutil.New(t, func(d *httpapi.Deps) { d.Logger = log.New(logs, "", 0); d.Config.ImportRoot = root })
 	env.Jobs.Logger = log.New(logs, "", 0)
-	zURL, uploads, _ := ziplineSource(t)
+	zURL, uploads, _ := ziplineSource(t, root)
 	u, err := url.Parse(zURL)
 	if err != nil {
 		t.Fatal(err)
@@ -528,5 +533,75 @@ func TestImportConcurrentCompletes(t *testing.T) {
 	list := importJobs(t, c, env.URL+"/api/imports")
 	if got[0].ID != got[1].ID || len(list) != 1 || list[0].State != "done" || count(t, list[0], "imported") != 2 {
 		t.Fatalf("replies %v %v, jobs %+v", got[0].ID, got[1].ID, list)
+	}
+}
+
+// The panel's Zipline import reads only below the import root: a folder elsewhere (with the
+// admin's own database) could turn any readable container file, such as /proc/self/environ,
+// into a download.
+func TestZiplineImportFolderRestricted(t *testing.T) {
+	root, outside := t.TempDir(), t.TempDir()
+	env := testutil.New(t, func(d *httpapi.Deps) { d.Config.ImportRoot = root })
+	zURL, uploads, _ := ziplineSource(t, root)
+	if err := os.Symlink(outside, filepath.Join(root, "link")); err != nil {
+		t.Fatal(err)
+	}
+	a := env.Login(t, "admin", "admin-password")
+	want := `{"error":"The uploads folder must be inside ` + root + `."}`
+	for _, dir := range []string{"/proc/self", root + "/zipline-uploads/../..", filepath.Join(root, "link"), outside, "zipline-uploads", filepath.Join(root, "missing")} {
+		status, b := importReq(t, a, "POST", env.URL+"/api/admin/imports/zipline", ziplineBody(zURL, dir, true), nil)
+		if status != 400 || strings.TrimSpace(string(b)) != want {
+			t.Errorf("%s: %d %s", dir, status, b)
+		}
+	}
+	for _, dir := range []string{uploads, root} {
+		if status, b := importReq(t, a, "POST", env.URL+"/api/admin/imports/zipline", ziplineBody(zURL, dir, true), nil); status != 202 {
+			t.Fatalf("%s: %d %s", dir, status, b)
+		}
+		env.Jobs.Wait()
+	}
+	if list := importJobs(t, a, env.URL+"/api/admin/imports"); len(list) != 2 || list[0].State != "done" || list[1].State != "done" {
+		t.Fatalf("jobs: %+v", list)
+	}
+}
+
+type blockingWriter struct {
+	io.Writer
+	release chan struct{}
+}
+
+func (w blockingWriter) Write(b []byte) (int, error) {
+	<-w.release
+	return w.Writer.Write(b)
+}
+
+// The job checks the folder again before reading it: it may have become a symlink since.
+func TestZiplineImportFolderRecheckedInJob(t *testing.T) {
+	root, outside := t.TempDir(), t.TempDir()
+	release := make(chan struct{})
+	env := testutil.New(t, func(d *httpapi.Deps) {
+		d.Config.ImportRoot = root
+		d.ExportWriter = func(w io.Writer) io.Writer { return blockingWriter{w, release} }
+	})
+	zURL, uploads, _ := ziplineSource(t, root)
+	a := env.Login(t, "admin", "admin-password")
+	// An export holds the (serial) runner, so the import waits in the queue.
+	if status, b := importReq(t, a, "POST", env.URL+"/api/exports", nil, nil); status != 202 {
+		t.Fatalf("export: %d %s", status, b)
+	}
+	if status, b := importReq(t, a, "POST", env.URL+"/api/admin/imports/zipline", ziplineBody(zURL, uploads, false), nil); status != 202 {
+		t.Fatalf("import: %d %s", status, b)
+	}
+	if err := os.RemoveAll(uploads); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, uploads); err != nil {
+		t.Fatal(err)
+	}
+	close(release)
+	env.Jobs.Wait()
+	list := importJobs(t, a, env.URL+"/api/admin/imports")
+	if len(list) != 1 || list[0].State != "failed" || list[0].Error == nil || *list[0].Error != "The uploads folder must be inside "+root+"." {
+		t.Fatalf("jobs: %+v", list)
 	}
 }

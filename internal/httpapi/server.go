@@ -76,6 +76,9 @@ func New(d Deps) http.Handler {
 	if d.Convert == nil {
 		d.Convert = convert.Image
 	}
+	if d.Config.ImportRoot == "" {
+		d.Config.ImportRoot = config.DefaultImportRoot
+	}
 	if d.FreeBytes == nil {
 		d.FreeBytes = freeBytes
 	}
