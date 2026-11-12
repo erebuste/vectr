@@ -80,6 +80,18 @@ The Upload page starts from the Manual defaults. Server default on Settings mean
 
 HEIC and AVIF convert, including tiled ones such as most phone photos: the image decodes those whole with libheif (`heif-dec`) before converting, since ffmpeg alone sees only their first tile. A build without `heif-dec` stores tiled images as uploaded.
 
+## Files settings
+
+Admins, on **Admin → Files**. Changes apply to the next upload; no restart.
+
+- **Remove GPS metadata** (off by default). When on, location data is removed from JPEG, PNG and WebP uploads before they are stored. Only the GPS data goes; other metadata and the image itself are not changed (no re-encode). Other file types are never changed. If the removal fails, the file is stored as uploaded.
+- **Disabled extensions**, a list such as `exe, bat, sh`. Case and a leading dot don't matter. A matching upload, single or split, is refused with 400 "Files ending in .exe are not allowed on this server."
+- **Assume MIME types** (on by default). On: the file's extension decides its type, and the content is checked only when the extension says nothing. Off: the content is checked first, and the extension is used only when the content isn't recognised. Off is stricter with misleadingly named files. The type the client sends is never used either way.
+- **Default expiration**, empty by default (files don't expire). When set, in the same form as `X-Vectr-Expires` (for example `30d` or `12h`), it applies to every upload that doesn't set its own. An upload can send `X-Vectr-Expires: never` to opt out.
+- **Name defaults**: the name format (`random` by default), random name length (8; 4 to 32), the date pattern (`YYYY-MM-DD_HH-mm-ss`; tokens `YYYY MM DD HH mm ss`, other characters from `A-Z a-z 0-9 . _ -`), the Gfycat word count (2; 1 to 5) and separator (`-`, `_`, `.` or none for CamelCase), and the default conversion (`png`; or `jpg`, `webp`, or `off` to keep images as uploaded), used when the upload, uploader and user defaults leave it unset.
+
+Date names use the server's time zone, UTC unless you set `TZ` on the `vectr` service in `compose.yml`, for example `TZ: Europe/Berlin`. The image includes the time zone data.
+
 ## Uploaders
 
 Each uploader has a name, a token, and its own settings: name format, convert, max views, domain, keep original name, expiry, and password. Default on any of those falls back to the user's App uploads defaults (and then to the server). The token is shown once, with Copy and Download ShareX config. The list shows when each uploader was last used. Rename, edit, and delete are on the same page. Editing an uploader changes it immediately; no need to re-import into ShareX.
@@ -96,7 +108,7 @@ The admin file route (the `/i` in `https://i.tagged.icu/i/<name>`) is the path o
 
 Upload limiting is on by default: 10 uploads per 60 seconds, counted per user. Admins bypass it. A split upload counts once, when it is created. An address on the allow list skips the upload limit. Over the limit, Vectr answers 429 with "Too many uploads. Try again in N seconds."
 
-Link guessing is separate. After 60 misses on file links in a minute, that address gets 429 on file links for the rest of the minute. The client address comes from the trusted-proxy rule in `.env`.
+Link guessing is separate. After 60 misses on file links (the file route and `/raw/`) in a minute, that address gets 429 on both for the rest of the minute. Only names that don't exist count as misses; a real link that has expired or used up its views answers 404 without counting. The client address comes from the trusted-proxy rule in `.env`.
 
 ## Exports
 
@@ -106,7 +118,7 @@ Link guessing is separate. After 60 misses on file links in a minute, that addre
 
 Admins, on **Admin → Actions**:
 
-- **Clear zero-byte files** deletes files recorded as 0 bytes, after you confirm.
+- **Clear zero-byte files** deletes files recorded as 0 bytes that are also empty (or gone) on disk, after you confirm. A file whose record says 0 bytes but whose disk copy is not empty is kept and listed; run **Re-check file sizes** to correct its record.
 - **Clear temp files** deletes leftovers in the temp folder older than one hour. An upload in progress and a building export are left alone.
 - **Re-check file sizes** reads each file's size from disk and corrects the record. Files missing from disk can be listed, and their records can be deleted.
 - **Generate thumbnails** queues missing or failed thumbnails, or redoes all of them, in the background.
@@ -114,6 +126,9 @@ Admins, on **Admin → Actions**:
 ## Imports
 
 **From Vectr.** On **Exports → Import**, choose a Vectr export zip. The zip size is not limited, but the size of each file inside it is. Files over the limit, with a disabled extension, already present, or already expired are skipped and listed with the reason. The page shows the upload's progress, then the job: imported count, skipped items, and any note. One import at a time. If one is already unfinished, or there is not enough disk space, the page shows the server's refusal, including "too many files" when the zip is over the entry limit.
+
+
+Importing is for moving between servers. File names are unique across the whole server, so importing an export into another account on the same server skips every file as already present.
 
 **From Zipline.** Admins use **Admin → Imports**. The uploads folder must be inside `/import` in the container, or inside `VECTR_IMPORT_ROOT` when that is set (the default is `/import`). Mount it read-only, for example under the `vectr` service:
 
