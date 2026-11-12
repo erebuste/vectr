@@ -222,7 +222,6 @@ func TestLinkGuessOnlyFileRoute404s(t *testing.T) {
 	for i := 0; i < 3; i++ {
 		wantNotFound(t, e.Get(t, path, nil)) // retired route
 		e.Get(t, "/api/no-such-path", nil).Body.Close()
-		e.Get(t, "/raw/missing", nil).Body.Close()
 		res := send(t, e.Client, "PUT", e.URL+"/f/missing", nil, nil)
 		if res.StatusCode != 405 {
 			t.Fatalf("method: %d", res.StatusCode)
@@ -235,6 +234,21 @@ func TestLinkGuessOnlyFileRoute404s(t *testing.T) {
 	// Invalid file paths still produce file-route 404s.
 	wantNotFound(t, e.Get(t, "/f/missing/extra", nil))
 	wantRateLimit(t, e.Get(t, "/f/", nil), "Too many requests. Try again in 60 seconds.", "60")
+}
+
+// /raw/<name> reaches the same names as the file route, so its misses count and it is refused too.
+func TestLinkGuessRaw(t *testing.T) {
+	e := testutil.New(t)
+	path := upload(t, e, "test.txt", []byte("hello"), nil)
+	raw := "/raw/" + path[len("/i/"):]
+	rateSettings(t, e, func(st map[string]any) { st["guessMax"] = 2 })
+	if res := e.Get(t, raw, nil); res.StatusCode != 200 || readBody(t, res) != "hello" {
+		t.Fatalf("raw hit: %d", res.StatusCode)
+	}
+	wantNotFound(t, e.Get(t, "/raw/missing1", nil))
+	wantNotFound(t, e.Get(t, "/raw/missing2", nil))
+	wantRateLimit(t, e.Get(t, path, nil), "Too many requests. Try again in 60 seconds.", "60")
+	wantRateLimit(t, e.Get(t, raw, nil), "Too many requests. Try again in 60 seconds.", "60")
 }
 
 func TestRateLimitLiveChange(t *testing.T) {

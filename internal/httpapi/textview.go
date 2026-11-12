@@ -39,6 +39,11 @@ func (s *server) serveRaw(w http.ResponseWriter, r *http.Request) {
 		plain(w, http.StatusInternalServerError, "Something went wrong.")
 		return
 	}
+	// /raw reaches the same names as the file route, so it shares the link-guess limit.
+	w, ok := s.limitFileRoute(w, r, settings.RateLimit)
+	if !ok {
+		return
+	}
 	f, ok := s.liveFile(w, r, r.PathValue("name"))
 	if !ok {
 		return

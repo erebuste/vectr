@@ -129,7 +129,7 @@ func (s *server) allowUpload(w http.ResponseWriter, r *http.Request, st store.Ra
 	return ok
 }
 
-// limitFileRoute checks the IP before serving any file-route request. Only an actual
+// limitFileRoute checks the IP before serving any file-route or /raw request. Only an actual
 // 404 consumes the miss budget; successful viewers create no limiter entries.
 func (s *server) limitFileRoute(w http.ResponseWriter, r *http.Request, st store.RateLimitSettings) (http.ResponseWriter, bool) {
 	key := s.clientIP(r)
