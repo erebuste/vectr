@@ -238,8 +238,15 @@ func (s *server) unlockFile(w http.ResponseWriter, r *http.Request, name, route 
 			fmt.Sprintf("Too many attempts. Try again in %d minutes.", int((wait+time.Minute-1)/time.Minute)), "")
 		return
 	}
+	release, ok := s.hashSlot(r)
+	if !ok {
+		s.unlockThrottle.Cancel(key)
+		s.renderPassword(w, http.StatusTooManyRequests, hashBusy, "")
+		return
+	}
 	r.Body = http.MaxBytesReader(w, r.Body, 1<<16)
 	success := CheckPassword(r.PostFormValue("password"), *f.PasswordHash)
+	release()
 	s.unlockThrottle.Done(key, success)
 	if !success {
 		s.renderPassword(w, http.StatusUnauthorized, "Wrong password.", "")

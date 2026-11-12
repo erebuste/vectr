@@ -186,6 +186,31 @@ func requireXHR(next http.HandlerFunc) http.HandlerFunc {
 // dummyHash lets an unknown username cost the same as a wrong password.
 var dummyHash, _ = HashPassword("not-a-real-password")
 
+const (
+	hashWait     = time.Second // longest wait for a free hashing slot
+	hashBusy     = "Too many sign-in attempts. Try again in a moment."
+	loginFailMax = 20 // failed sign-ins per client IP per minute, across usernames
+)
+
+// hashSlot waits up to hashWait for one of the HashSlots argon2id may run in, so parallel
+// requests cannot each claim 64 MiB. ok=false: reply 429 with hashBusy.
+func (s *server) hashSlot(r *http.Request) (release func(), ok bool) {
+	t := time.NewTimer(hashWait)
+	defer t.Stop()
+	select {
+	case s.HashSlots <- struct{}{}:
+		return func() { <-s.HashSlots }, true
+	case <-t.C:
+	case <-r.Context().Done():
+	}
+	return nil, false
+}
+
+func tooMany(w http.ResponseWriter, wait time.Duration) {
+	writeError(w, http.StatusTooManyRequests,
+		fmt.Sprintf("Too many attempts. Try again in %d minutes.", int((wait+time.Minute-1)/time.Minute)))
+}
+
 func (s *server) login(w http.ResponseWriter, r *http.Request) {
 	var in struct{ Username, Password string }
 	if json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<16)).Decode(&in) != nil {
@@ -196,15 +221,33 @@ func (s *server) login(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusUnauthorized, "Wrong username or password.")
 		return
 	}
-	key := in.Username + "|" + s.clientIP(r)
-	wait, ok := s.throttle.Begin(key)
-	if !ok {
-		writeError(w, http.StatusTooManyRequests,
-			fmt.Sprintf("Too many attempts. Try again in %d minutes.", int((wait+time.Minute-1)/time.Minute)))
+	ip := s.clientIP(r)
+	// Checked first and counted only on failure, so guesses across many usernames create no
+	// per-username throttle entries once this IP is over the limit.
+	if ok, wait := s.loginLimiter.check(ip, loginFailMax, time.Minute, false); !ok {
+		tooMany(w, wait)
 		return
 	}
+	key := in.Username + "|" + ip
+	wait, ok := s.throttle.Begin(key)
+	if !ok {
+		tooMany(w, wait)
+		return
+	}
+	release, ok := s.hashSlot(r)
+	if !ok {
+		s.throttle.Cancel(key)
+		writeError(w, http.StatusTooManyRequests, hashBusy)
+		return
+	}
+	defer release()
 	success := false
-	defer func() { s.throttle.Done(key, success) }()
+	defer func() {
+		s.throttle.Done(key, success)
+		if !success {
+			s.loginLimiter.Allow(ip, loginFailMax, time.Minute)
+		}
+	}()
 	u, err := s.Store.UserByName(r.Context(), in.Username)
 	if err != nil && !errors.Is(err, store.ErrNotFound) {
 		s.Logger.Printf("login: %v", err)
@@ -253,8 +296,7 @@ func (s *server) register(w http.ResponseWriter, r *http.Request) {
 	key := s.clientIP(r)
 	wait, ok := s.registerThrottle.Begin(key)
 	if !ok {
-		writeError(w, http.StatusTooManyRequests,
-			fmt.Sprintf("Too many attempts. Try again in %d minutes.", int((wait+time.Minute-1)/time.Minute)))
+		tooMany(w, wait)
 		return
 	}
 	invalid, success := false, false
@@ -268,7 +310,21 @@ func (s *server) register(w http.ResponseWriter, r *http.Request) {
 			s.registerThrottle.Cancel(key)
 		}
 	}()
-	hash, err := HashPassword(in.Password)
+	// A cheap look at the invite first: only a usable code may cost an argon2id hash.
+	usable, err := s.Store.InviteUsable(r.Context(), in.Code, s.Now())
+	if err == nil && !usable {
+		err = store.ErrInvalidInvite
+	}
+	var hash string
+	if err == nil {
+		release, ok := s.hashSlot(r)
+		if !ok {
+			writeError(w, http.StatusTooManyRequests, hashBusy)
+			return
+		}
+		hash, err = HashPassword(in.Password)
+		release()
+	}
 	var u store.User
 	if err == nil {
 		u, err = s.Store.Register(r.Context(), in.Code, in.Username, hash, s.Now())
@@ -331,6 +387,12 @@ func (s *server) changePassword(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	u := userFrom(r)
+	release, ok := s.hashSlot(r)
+	if !ok {
+		writeError(w, http.StatusTooManyRequests, hashBusy)
+		return
+	}
+	defer release()
 	if !CheckPassword(in.Current, u.PasswordHash) {
 		writeError(w, http.StatusBadRequest, "Current password is wrong.")
 		return

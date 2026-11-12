@@ -49,6 +49,14 @@ func (s *Store) DeleteInvite(ctx context.Context, code string) error {
 	return err
 }
 
+// InviteUsable reports whether code could register now (Register still re-checks under a lock).
+func (s *Store) InviteUsable(ctx context.Context, code string, now time.Time) (bool, error) {
+	var ok bool
+	err := s.Pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM invites WHERE code = $1 AND used_by IS NULL
+		AND used_at IS NULL AND (expires_at IS NULL OR expires_at > $2))`, code, now).Scan(&ok)
+	return ok, err
+}
+
 // Register claims the invite and creates the user in one transaction. Locking the invite
 // before inserting also gives an invalid invite precedence over a taken username.
 func (s *Store) Register(ctx context.Context, code, username, hash string, now time.Time) (User, error) {

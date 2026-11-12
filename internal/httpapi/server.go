@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"runtime"
 	"strings"
 	"sync"
 	"time"
@@ -45,6 +46,9 @@ type Deps struct {
 	ImportVectr   func(ctx context.Context, zipPath string, userID int64, settings store.ServerSettings) (any, error)
 	ImportZipline func(ctx context.Context, z ZiplineImport) (any, error)
 	FreeBytes     func(dir string) (int64, error) // nil: the file system's free space; seam for tests
+
+	// HashSlots bounds concurrent argon2id work (64 MiB each). nil: runtime.NumCPU() slots; seam for tests
+	HashSlots chan struct{}
 }
 
 type server struct {
@@ -54,6 +58,7 @@ type server struct {
 	registerThrottle *Throttle // invite codes, keyed by client IP
 	uploadLimiter    *windowLimiter
 	guessLimiter     *windowLimiter
+	loginLimiter     *windowLimiter // failed sign-ins per client IP, any username
 	actions          *actions.Service
 	completing       keyedMutex // serializes completes per split upload id
 	settingsMu       sync.Mutex
@@ -80,6 +85,9 @@ func New(d Deps) http.Handler {
 	if d.Config.ImportRoot == "" {
 		d.Config.ImportRoot = config.DefaultImportRoot
 	}
+	if d.HashSlots == nil {
+		d.HashSlots = make(chan struct{}, runtime.NumCPU())
+	}
 	if d.FreeBytes == nil {
 		d.FreeBytes = freeBytes
 	}
@@ -93,7 +101,7 @@ func New(d Deps) http.Handler {
 	if s.Jobs != nil {
 		s.actions.Register(s.Jobs)
 	}
-	s.uploadLimiter, s.guessLimiter = newWindowLimiter(d.Now), newWindowLimiter(d.Now)
+	s.uploadLimiter, s.guessLimiter, s.loginLimiter = newWindowLimiter(d.Now), newWindowLimiter(d.Now), newWindowLimiter(d.Now)
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", s.healthz)
 	mux.HandleFunc("POST /api/login", requireXHR(s.login))

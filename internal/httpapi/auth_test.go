@@ -338,3 +338,42 @@ func TestChangePasswordRollsBackWhenSessionDeleteFails(t *testing.T) {
 		t.Fatalf("old password should still work: %d", res.StatusCode)
 	}
 }
+
+// fullHashSlots is a password-hashing gate with its only slot taken.
+func fullHashSlots(d *httpapi.Deps) {
+	d.HashSlots = make(chan struct{}, 1)
+	d.HashSlots <- struct{}{}
+}
+
+func TestLoginRefusedWhenHashingIsBusy(t *testing.T) {
+	env := testutil.New(t, fullHashSlots)
+	res := postJSON(t, env.Client, env.URL+"/api/login", `{"username":"nobody-here","password":"whatever-1"}`)
+	if res.StatusCode != 429 || decode(t, res)["error"] != "Too many sign-in attempts. Try again in a moment." {
+		t.Fatalf("status %d", res.StatusCode)
+	}
+}
+
+func TestRegisterChecksInviteBeforeHashing(t *testing.T) {
+	env := testutil.New(t, fullHashSlots)
+	res := postJSON(t, env.Client, env.URL+"/api/register", `{"code":"no-such-code","username":"someone","password":"register-password"}`)
+	if res.StatusCode != 400 || decode(t, res)["error"] != "This invite is not valid any more." {
+		t.Fatalf("status %d", res.StatusCode)
+	}
+}
+
+func TestLoginFailuresLimitedPerIPAcrossUsernames(t *testing.T) {
+	env := testutil.New(t)
+	for i := 0; i < 20; i++ {
+		body := `{"username":"guess-` + string(rune('a'+i)) + `","password":"wrong-wrong"}`
+		if res := postJSON(t, env.Client, env.URL+"/api/login", body); res.StatusCode != 401 {
+			t.Fatalf("attempt %d: status %d", i, res.StatusCode)
+		}
+	}
+	if res := postJSON(t, env.Client, env.URL+"/api/login", `{"username":"guess-zz","password":"wrong-wrong"}`); res.StatusCode != 429 {
+		t.Fatalf("21st username: status %d", res.StatusCode)
+	}
+	env.Clock.Advance(61 * time.Second)
+	if res := postJSON(t, env.Client, env.URL+"/api/login", `{"username":"admin","password":"admin-password"}`); res.StatusCode != 200 {
+		t.Fatalf("after a minute: status %d", res.StatusCode)
+	}
+}

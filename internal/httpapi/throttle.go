@@ -9,6 +9,7 @@ const (
 	throttleFree = 5 // failures allowed before the first lock
 	throttleBase = time.Minute
 	throttleMax  = 15 * time.Minute
+	throttleKeys = 100_000 // ponytail: fail closed for new keys when full; per-key LRU if real users ever hit it
 )
 
 type attempt struct {
@@ -23,13 +24,14 @@ type attempt struct {
 // password is checked, so parallel requests cannot all slip past the limit.
 // In memory: a restart clears it.
 type Throttle struct {
-	now func() time.Time
-	mu  sync.Mutex
-	m   map[string]*attempt
+	now     func() time.Time
+	mu      sync.Mutex
+	m       map[string]*attempt
+	maxKeys int // new keys are refused while this many are tracked
 }
 
 func NewThrottle(now func() time.Time) *Throttle {
-	return &Throttle{now: now, m: map[string]*attempt{}}
+	return &Throttle{now: now, m: map[string]*attempt{}, maxKeys: throttleKeys}
 }
 
 // Begin reserves an attempt. If it returns ok=false the caller must refuse, and wait is how long
@@ -39,6 +41,9 @@ func (t *Throttle) Begin(key string) (wait time.Duration, ok bool) {
 	defer t.mu.Unlock()
 	a := t.m[key]
 	if a == nil {
+		if len(t.m) >= t.maxKeys {
+			return throttleBase, false
+		}
 		a = &attempt{}
 		t.m[key] = a
 	}

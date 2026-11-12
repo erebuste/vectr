@@ -73,3 +73,15 @@ func TestThrottleEvictsIdleKeys(t *testing.T) {
 		t.Fatal("idle key not evicted")
 	}
 }
+
+func TestThrottleRefusesNewKeysWhenFull(t *testing.T) {
+	c := &fakeClock{t: time.Unix(1e9, 0)}
+	th := NewThrottle(c.now)
+	th.maxKeys = 2
+	fail(t, th, "a")
+	fail(t, th, "b")
+	if _, ok := th.Begin("c"); ok {
+		t.Fatal("third key admitted past the cap")
+	}
+	fail(t, th, "a") // known keys still work
+}
