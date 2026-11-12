@@ -106,33 +106,3 @@ func (s *Store) DeleteUploader(ctx context.Context, userID, id int64) error {
 	}
 	return err
 }
-
-// SetUploadToken gives the user's "Default" uploader a new token, creating that uploader if
-// absent. Kept for the panel's POST /api/me/token until Task 15 (ruling P2). The user row lock
-// serializes rotations, so two of them can't each create a Default.
-func (s *Store) SetUploadToken(ctx context.Context, userID int64) (string, error) {
-	token, err := newToken()
-	if err != nil {
-		return "", err
-	}
-	tx, err := s.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
-	if err != nil {
-		return "", err
-	}
-	defer tx.Rollback(ctx)
-	if err := tx.QueryRow(ctx, "SELECT id FROM users WHERE id = $1 FOR UPDATE", userID).Scan(new(int64)); err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			return "", ErrNotFound
-		}
-		return "", err
-	}
-	// Read Committed: this statement's snapshot is taken after the lock, so it sees a Default
-	// created by the rotation we waited for.
-	if _, err := tx.Exec(ctx, `WITH up AS (UPDATE uploaders SET token_hash = $2
-			WHERE id = (SELECT min(id) FROM uploaders WHERE user_id = $1 AND name = 'Default') RETURNING 1)
-		INSERT INTO uploaders (user_id, name, token_hash) SELECT $1, 'Default', $2 WHERE NOT EXISTS (SELECT 1 FROM up)`,
-		userID, hashToken(token)); err != nil {
-		return "", err
-	}
-	return token, tx.Commit(ctx)
-}

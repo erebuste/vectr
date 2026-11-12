@@ -72,22 +72,20 @@ func TestExportLifecycle(t *testing.T) {
 		t.Fatalf("disposition: %v %v %v", disposition, params, err)
 	}
 	r.Body.Close()
-	for _, url := range []string{endpoint + "/download", e.URL + "/api/export"} {
-		_, entries := readExport(t, c, url)
-		if string(entries["files/private.txt"]) != "protected bytes" {
-			t.Fatalf("entries: %v", entries)
-		}
-		var metadata []map[string]any
-		if err := json.Unmarshal(entries["files.json"], &metadata); err != nil {
-			t.Fatal(err)
-		}
-		if len(metadata) != 1 || metadata[0]["maxViews"] != float64(9) || metadata[0]["views"] != float64(3) || metadata[0]["passwordHash"] != "hash" || metadata[0]["keepName"] != true {
-			t.Fatalf("protections: %v", metadata)
-		}
-		got, err := time.Parse(time.RFC3339Nano, metadata[0]["expiresAt"].(string))
-		if err != nil || !got.Equal(expires) {
-			t.Fatalf("expiry: %v %v", got, err)
-		}
+	_, entries := readExport(t, c, endpoint+"/download")
+	if string(entries["files/private.txt"]) != "protected bytes" {
+		t.Fatalf("entries: %v", entries)
+	}
+	var metadata []map[string]any
+	if err := json.Unmarshal(entries["files.json"], &metadata); err != nil {
+		t.Fatal(err)
+	}
+	if len(metadata) != 1 || metadata[0]["maxViews"] != float64(9) || metadata[0]["views"] != float64(3) || metadata[0]["passwordHash"] != "hash" || metadata[0]["keepName"] != true {
+		t.Fatalf("protections: %v", metadata)
+	}
+	got, err := time.Parse(time.RFC3339Nano, metadata[0]["expiresAt"].(string))
+	if err != nil || !got.Equal(expires) {
+		t.Fatalf("expiry: %v %v", got, err)
 	}
 	path := filepath.Join(e.Storage.Dir, "exports", fmt.Sprintf("%d.zip", job.ID))
 	info, err := os.Stat(path)

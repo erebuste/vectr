@@ -324,18 +324,6 @@ func (s *server) me(w http.ResponseWriter, r *http.Request) {
 		"maxUploadBytes": settings.MaxUploadBytes, "chunkBytes": s.Config.ChunkBytes})
 }
 
-// regenerateToken replaces the token of the user's "Default" uploader (creating it if absent);
-// the old one stops working at once. The panel uses it until Task 15 (ruling P2).
-func (s *server) regenerateToken(w http.ResponseWriter, r *http.Request) {
-	token, err := s.Store.SetUploadToken(r.Context(), userFrom(r).ID)
-	if err != nil {
-		s.Logger.Printf("set upload token: %v", err)
-		writeError(w, http.StatusInternalServerError, "Something went wrong.")
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]string{"token": token})
-}
-
 func (s *server) changePassword(w http.ResponseWriter, r *http.Request) {
 	var in struct{ Current, New string }
 	if json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<16)).Decode(&in) != nil {

@@ -416,26 +416,6 @@ func TestUploadRenameFails(t *testing.T) {
 	assertTmpEmpty(t, env)
 }
 
-func TestRegenerateTokenInvalidatesOld(t *testing.T) {
-	env := testutil.New(t)
-	c := env.Login(t, "admin", "admin-password")
-	res, err := c.Post(env.URL+"/api/me/token", "application/json", nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer res.Body.Close()
-	m := decode(t, res)
-	token, _ := m["token"].(string)
-	if res.StatusCode != 200 || !regexp.MustCompile(`^[0-9a-f]{64}$`).MatchString(token) {
-		t.Fatalf("got %d %v", res.StatusCode, m)
-	}
-	status, reply := env.Upload(t, env.AdminToken, "shot.png", pngBytes, nil)
-	wantRefusal(t, status, reply, 401, "Upload token is missing or wrong.")
-	if status, reply := env.Upload(t, token, "shot.png", pngBytes, nil); status != 200 {
-		t.Fatalf("new token: %d %v", status, reply)
-	}
-}
-
 func TestUploadTokensArePerUser(t *testing.T) {
 	env := testutil.New(t)
 	token := env.NewUser(t, "bob")

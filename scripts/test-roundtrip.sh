@@ -95,7 +95,8 @@ new_stack "$tmp/a" "vectr-rt-a-$id" "$port_a" "$password_a"
 echo "Uploading a file ..."
 cookie="$(login "$base_a" "$password_a")"
 [ -n "$cookie" ] || fail "sign in on stack A"
-token="$(curl -fsS -X POST -H 'X-Requested-With: vectr' -H "Cookie: $cookie" "$base_a/api/me/token" |
+token="$(curl -fsS -X POST -H 'X-Requested-With: vectr' -H 'Content-Type: application/json' -H "Cookie: $cookie" \
+	--data '{"name":"roundtrip"}' "$base_a/api/me/uploaders" |
 	sed -n 's/.*"token":"\([^"]*\)".*/\1/p')"
 [ -n "$token" ] || fail "get an upload token"
 head -c 3000000 /dev/urandom >sample.bin

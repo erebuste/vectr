@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"net/http"
 	"os"
 	"strings"
 	"time"
@@ -38,25 +37,11 @@ type ExportFile struct {
 	Skipped      string     `json:"skipped,omitempty"`
 }
 
-func (s *server) export(w http.ResponseWriter, r *http.Request) {
-	u := userFrom(r)
-	w.Header().Set("Content-Type", "application/zip")
-	w.Header().Set("Cache-Control", "no-store")
-	w.Header().Set("Content-Disposition", contentDisposition("attachment", exportName(u.Username, s.Now())))
-	w.WriteHeader(http.StatusOK)
-
-	if err := s.writeExport(r.Context(), w, u.ID); err != nil {
-		s.Logger.Printf("export user %d: %v", u.ID, err)
-		// Do not finalize a partial archive; abort so clients detect the failure.
-		panic(http.ErrAbortHandler)
-	}
-}
-
 func exportName(username string, at time.Time) string {
 	return fmt.Sprintf("vectr-export-%s-%s.zip", username, at.UTC().Format("2006-01-02"))
 }
 
-// writeExport is shared by the legacy streaming route and background jobs.
+// writeExport writes one user's files into a zip. Background export jobs call it.
 func (s *server) writeExport(ctx context.Context, w io.Writer, userID int64) error {
 	zw := zip.NewWriter(contextWriter{ctx, w})
 	metadata := []ExportFile{}

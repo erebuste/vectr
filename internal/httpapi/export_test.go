@@ -11,6 +11,7 @@ import (
 	"mime"
 	"net/http"
 	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -80,6 +81,18 @@ func readExport(t *testing.T, c *http.Client, endpoint string) (*zip.Reader, map
 	return zr, entries
 }
 
+// finishedExport starts a background export for c and returns its download URL once the job is done.
+func finishedExport(t *testing.T, e *testutil.Env, c *http.Client) string {
+	t.Helper()
+	res := exportRequest(t, c, "POST", e.URL+"/api/exports", http.StatusAccepted)
+	var job store.Job
+	if err := json.NewDecoder(res.Body).Decode(&job); err != nil {
+		t.Fatal(err)
+	}
+	e.Jobs.Wait()
+	return fmt.Sprintf("%s/api/exports/%d/download", e.URL, job.ID)
+}
+
 func TestExportContainsOwnFilesOnly(t *testing.T) {
 	e := testutil.New(t)
 	e.NewUser(t, "alice")
@@ -88,7 +101,8 @@ func TestExportContainsOwnFilesOnly(t *testing.T) {
 	insertExportFile(t, e, "alice", "first.txt", "hello", &app)
 	insertExportFile(t, e, "alice", "second.txt", "world\x00", nil)
 	insertExportFile(t, e, "bob", "private.txt", "secret", nil)
-	_, entries := readExport(t, e.Login(t, "alice", "alice-password"), e.URL+"/api/export?user_id=3")
+	alice := e.Login(t, "alice", "alice-password")
+	_, entries := readExport(t, alice, finishedExport(t, e, alice))
 	if len(entries) != 3 || string(entries["files/first.txt"]) != "hello" || string(entries["files/second.txt"]) != "world\x00" {
 		t.Fatalf("entries %v", entries)
 	}
@@ -104,7 +118,8 @@ func TestExportContainsOwnFilesOnly(t *testing.T) {
 		t.Fatalf("metadata %v, want %v", metadata, want)
 	}
 	// Even an administrator's personal export cannot include other users' files.
-	_, entries = readExport(t, e.Login(t, "admin", "admin-password"), e.URL+"/api/export")
+	admin := e.Login(t, "admin", "admin-password")
+	_, entries = readExport(t, admin, finishedExport(t, e, admin))
 	if len(entries) != 1 || strings.TrimSpace(string(entries["files.json"])) != "[]" {
 		t.Fatalf("admin export %v", entries)
 	}
@@ -112,7 +127,8 @@ func TestExportContainsOwnFilesOnly(t *testing.T) {
 
 func TestExportEmptyAccount(t *testing.T) {
 	e := testutil.New(t)
-	_, entries := readExport(t, e.Login(t, "admin", "admin-password"), e.URL+"/api/export")
+	c := e.Login(t, "admin", "admin-password")
+	_, entries := readExport(t, c, finishedExport(t, e, c))
 	if len(entries) != 1 || strings.TrimSpace(string(entries["files.json"])) != "[]" {
 		t.Fatalf("empty export %v", entries)
 	}
@@ -123,7 +139,8 @@ func TestExportIncludesFilesBeyondListLimit(t *testing.T) {
 	for i := 0; i < 201; i++ {
 		insertExportFile(t, e, "admin", fmt.Sprintf("file%03d.txt", i), "x", nil)
 	}
-	_, entries := readExport(t, e.Login(t, "admin", "admin-password"), e.URL+"/api/export")
+	c := e.Login(t, "admin", "admin-password")
+	_, entries := readExport(t, c, finishedExport(t, e, c))
 	var metadata []map[string]any
 	if err := json.Unmarshal(entries["files.json"], &metadata); err != nil {
 		t.Fatal(err)
@@ -140,7 +157,8 @@ func TestExportMissingFileOnDisk(t *testing.T) {
 	if err := os.Remove(e.Storage.FilePath(f.Name)); err != nil {
 		t.Fatal(err)
 	}
-	_, entries := readExport(t, e.Login(t, "admin", "admin-password"), e.URL+"/api/export")
+	c := e.Login(t, "admin", "admin-password")
+	_, entries := readExport(t, c, finishedExport(t, e, c))
 	if len(entries) != 2 || string(entries["files/present.txt"]) != "here" {
 		t.Fatalf("entries %v", entries)
 	}
@@ -160,7 +178,8 @@ func TestExportFilename(t *testing.T) {
 	now := time.Date(2026, 11, 12, 1, 30, 0, 0, time.FixedZone("fixture", 2*60*60))
 	e := testutil.New(t, func(d *httpapi.Deps) { d.Now = func() time.Time { return now } })
 	e.NewUser(t, "Alice_1-test")
-	r := getAs(t, e.Login(t, "Alice_1-test", "Alice_1-test-password"), e.URL+"/api/export", http.StatusOK)
+	c := e.Login(t, "Alice_1-test", "Alice_1-test-password")
+	r := getAs(t, c, finishedExport(t, e, c), http.StatusOK)
 	disposition, params, err := mime.ParseMediaType(r.Header.Get("Content-Disposition"))
 	if err != nil || disposition != "attachment" || params["filename"] != "vectr-export-Alice_1-test-2026-11-11.zip" {
 		t.Fatalf("Content-Disposition = %q (%v)", r.Header.Get("Content-Disposition"), err)
@@ -170,17 +189,18 @@ func TestExportFilename(t *testing.T) {
 	}
 }
 
-func TestExportSessionRequired(t *testing.T) {
+func TestLegacyExportAndTokenRoutesGone(t *testing.T) {
 	e := testutil.New(t)
-	getAs(t, e.Client, e.URL+"/api/export", http.StatusUnauthorized)
-	getAs(t, &http.Client{Transport: tokenTransport{e.Client.Transport, e.AdminToken}}, e.URL+"/api/export", http.StatusUnauthorized)
+	c := e.Login(t, "admin", "admin-password")
+	getAs(t, e.Client, e.URL+"/api/export", http.StatusNotFound)
+	getAs(t, &http.Client{Transport: tokenTransport{e.Client.Transport, e.AdminToken}}, e.URL+"/api/export", http.StatusNotFound)
+	getAs(t, c, e.URL+"/api/export", http.StatusNotFound)
+	exportRequest(t, c, "POST", e.URL+"/api/me/token", http.StatusNotFound)
 }
 
-func TestExportReadErrorAborts(t *testing.T) {
+func TestExportReadErrorFailsJob(t *testing.T) {
 	var logs bytes.Buffer
 	e := testutil.New(t, func(d *httpapi.Deps) { d.Logger = log.New(&logs, "", 0) })
-	// Enough bytes to reach the client before the next file fails: this also
-	// proves the archive is streamed before all input files have been read.
 	insertExportFile(t, e, "admin", "first.txt", strings.Repeat("x", 64<<10), nil)
 	f := insertExportFile(t, e, "admin", "unreadable.txt", "x", nil)
 	if err := os.Remove(e.Storage.FilePath(f.Name)); err != nil {
@@ -191,14 +211,24 @@ func TestExportReadErrorAborts(t *testing.T) {
 		t.Fatal(err)
 	}
 	c := e.Login(t, "admin", "admin-password")
-	r := getAs(t, c, e.URL+"/api/export", http.StatusOK)
-	b, readErr := io.ReadAll(r.Body)
-	if _, zipErr := zip.NewReader(bytes.NewReader(b), int64(len(b))); zipErr == nil || readErr == nil {
-		t.Fatalf("read failure did not abort: read=%v ZIP=%v", readErr, zipErr)
+	res := exportRequest(t, c, "POST", e.URL+"/api/exports", http.StatusAccepted)
+	var job store.Job
+	if err := json.NewDecoder(res.Body).Decode(&job); err != nil {
+		t.Fatal(err)
+	}
+	e.Jobs.Wait()
+	job, err := e.Store.JobByID(context.Background(), job.ID)
+	if err != nil || job.State != "failed" || job.Error == nil || *job.Error != "Could not write the export." {
+		t.Fatalf("read failure outcome: %+v %v", job, err)
+	}
+	entries, err := os.ReadDir(filepath.Join(e.Storage.Dir, "exports"))
+	if err != nil || len(entries) != 0 {
+		t.Fatalf("partial remains: %v %v", entries, err)
 	}
 	if !strings.Contains(logs.String(), "export") {
 		t.Fatalf("read error not logged: %q", logs.String())
 	}
+	exportRequest(t, c, "GET", fmt.Sprintf("%s/api/exports/%d/download", e.URL, job.ID), http.StatusNotFound)
 }
 
 // Zipline import keeps names with ':' (legal in a ZIP); names that could escape files/ are skipped,
@@ -209,7 +239,8 @@ func TestExportSkipsUnsafeStoredNames(t *testing.T) {
 	for _, name := range []string{"../outside", `a\b`, ".."} {
 		insertStatsFile(t, e, "admin", name, 1)
 	}
-	_, entries := readExport(t, e.Login(t, "admin", "admin-password"), e.URL+"/api/export")
+	c := e.Login(t, "admin", "admin-password")
+	_, entries := readExport(t, c, finishedExport(t, e, c))
 	if len(entries) != 2 || string(entries["files/shot 12:30.png"]) != "colon" {
 		t.Fatalf("entries %v", entries)
 	}
