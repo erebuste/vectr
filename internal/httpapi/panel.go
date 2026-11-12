@@ -85,7 +85,17 @@ func openPanel(fsys fs.FS, name string) (fs.File, fs.FileInfo, error) {
 	return f, info, nil
 }
 
+// panelCSP: everything the panel loads is same-origin; inline styles stay allowed for the UI library.
+const panelCSP = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; " +
+	"media-src 'self' blob:; font-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'none'; " +
+	"form-action 'self'; frame-ancestors 'none'"
+
 func servePanel(w http.ResponseWriter, r *http.Request, name string, f fs.File, info fs.FileInfo) {
+	h := w.Header()
+	h.Set("Content-Security-Policy", panelCSP)
+	h.Set("X-Frame-Options", "DENY")
+	h.Set("X-Content-Type-Options", "nosniff")
+	h.Set("Referrer-Policy", "same-origin")
 	if name == "index.html" {
 		w.Header().Set("Cache-Control", "no-cache")
 	} else if strings.HasPrefix(name, "assets/") {

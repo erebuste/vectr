@@ -31,6 +31,14 @@ func TestPanelFallbackServesIndex(t *testing.T) {
 	if cc := res.Header.Get("Cache-Control"); cc != "no-cache" {
 		t.Errorf("Cache-Control %q, want no-cache", cc)
 	}
+	if csp := res.Header.Get("Content-Security-Policy"); !strings.Contains(csp, "frame-ancestors 'none'") || !strings.Contains(csp, "script-src 'self'") {
+		t.Errorf("Content-Security-Policy %q", csp)
+	}
+	for k, want := range map[string]string{"X-Frame-Options": "DENY", "X-Content-Type-Options": "nosniff", "Referrer-Policy": "same-origin"} {
+		if got := res.Header.Get(k); got != want {
+			t.Errorf("%s %q, want %q", k, got, want)
+		}
+	}
 
 	head := send(t, env.Client, "HEAD", env.URL+"/files", nil, nil)
 	if head.StatusCode != 200 || !strings.Contains(head.Header.Get("Content-Type"), "text/html") || readBody(t, head) != "" {
