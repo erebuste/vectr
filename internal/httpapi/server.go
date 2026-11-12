@@ -39,6 +39,11 @@ type Deps struct {
 
 	// Convert writes src as target into a new file in dstDir. nil: convert.Image
 	Convert func(ctx context.Context, src, dstDir, target string) (string, error)
+
+	// The panel's imports, run as jobs. cmd/vectr wires vectrimport.Import and zipline.ImportFrom
+	// (those packages import this one). nil: that import is unavailable.
+	ImportVectr   func(ctx context.Context, zipPath string, userID int64, settings store.ServerSettings) (any, error)
+	ImportZipline func(ctx context.Context, z ZiplineImport) (any, error)
 }
 
 type server struct {
@@ -51,6 +56,7 @@ type server struct {
 	completing       keyedMutex // serializes completes per split upload id
 	settingsMu       sync.Mutex
 	settingsCache    *store.ServerSettings
+	importSecrets    sync.Map // Zipline import job ref → database URL: kept in memory only, never stored
 }
 
 func New(d Deps) http.Handler {
@@ -72,6 +78,8 @@ func New(d Deps) http.Handler {
 	s := &server{Deps: d, throttle: NewThrottle(d.Now), unlockThrottle: NewThrottle(d.Now), registerThrottle: NewThrottle(d.Now)}
 	if s.Jobs != nil {
 		s.Jobs.Register("export", s.buildExport)
+		s.Jobs.Register("import-vectr", s.runVectrImport)
+		s.Jobs.Register("import-zipline", s.runZiplineImport)
 		actions.New(s.Store, s.Storage, s.Thumbs, s.Now).Register(s.Jobs)
 	}
 	s.uploadLimiter, s.guessLimiter = newWindowLimiter(d.Now), newWindowLimiter(d.Now)
@@ -90,6 +98,9 @@ func New(d Deps) http.Handler {
 	mux.HandleFunc("GET /api/admin/actions", s.requireAdmin(s.listActions))
 	mux.HandleFunc("GET /api/admin/actions/zero-files", s.requireAdmin(s.zeroFiles))
 	mux.HandleFunc("POST /api/admin/actions/{kind}", s.requireAdmin(s.startAction))
+	mux.HandleFunc("GET /api/admin/imports", s.requireAdmin(s.listAllImports))
+	mux.HandleFunc("POST /api/admin/imports/zipline", s.requireAdmin(s.startZiplineImport))
+	mux.HandleFunc("GET /api/imports", s.requireUser(s.listImports))
 	mux.HandleFunc("PUT /api/admin/settings", s.requireAdmin(s.putSettings))
 	mux.HandleFunc("GET /api/admin/domains", s.requireAdmin(s.listDomains))
 	mux.HandleFunc("POST /api/admin/domains", s.requireAdmin(s.addDomain))

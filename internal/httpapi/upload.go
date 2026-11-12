@@ -36,6 +36,7 @@ type UploadOptions struct {
 	NameFormat   string         `json:"nameFormat,omitempty"`
 	Convert      string         `json:"convert,omitempty"`
 	KeepName     bool           `json:"keepName,omitempty"`
+	Purpose      string         `json:"purpose,omitempty"` // "import": a split upload of an export zip to import
 }
 
 const nameAlphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"
@@ -160,7 +161,7 @@ func (s *server) upload(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "No file was sent.")
 		return
 	}
-	if msg := disabledExt(part.FileName(), settings.DisabledExt); msg != "" {
+	if msg := DisabledExt(part.FileName(), settings.DisabledExt); msg != "" {
 		writeError(w, http.StatusBadRequest, msg)
 		return
 	}
@@ -344,9 +345,9 @@ func DetectMime(path, name string, assumeMime bool) (string, error) {
 	return sniffed, err
 }
 
-// disabledExt is the refusal for a name ending in one of the server's disabled extensions
+// DisabledExt is the refusal for a name ending in one of the server's disabled extensions
 // (case ignored, as are spaces and a leading dot in the list), else "".
-func disabledExt(name string, list []string) string {
+func DisabledExt(name string, list []string) string {
 	name = strings.ToLower(name)
 	for _, ext := range list {
 		ext = strings.TrimPrefix(strings.ToLower(strings.TrimSpace(ext)), ".")

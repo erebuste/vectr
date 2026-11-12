@@ -16,6 +16,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/tagged/vectr/internal/httpapi"
+	"github.com/tagged/vectr/internal/jobs"
 	"github.com/tagged/vectr/internal/storage"
 	"github.com/tagged/vectr/internal/store"
 )
@@ -29,18 +30,56 @@ type Options struct {
 	DryRun     bool
 }
 
-type Skip struct{ Name, Reason string }
+type Skip struct {
+	Name   string `json:"name"`
+	Reason string `json:"reason"`
+}
 
 // LockKey is the session-level pg_advisory_lock key on Vectr's database that serializes imports.
 const LockKey = 7_465_637_473 // db's migration lock + 1
 
 // Note is something the owner should know about a file that was handled anyway.
-type Note struct{ Name, Text string }
+type Note struct {
+	Name string `json:"name"`
+	Text string `json:"text"`
+}
 
+// Report is printed by the command-line import and stored as the panel import job's result.
 type Report struct {
-	Found, Imported, AlreadyPresent int
-	Skipped                         []Skip
-	Notes                           []Note
+	Found          int    `json:"found"`
+	Imported       int    `json:"imported"`
+	AlreadyPresent int    `json:"alreadyPresent"`
+	Skipped        []Skip `json:"skipped"`
+	Notes          []Note `json:"notes"`
+}
+
+// PoolConfig parses spec, Zipline's database: a Postgres URL or key=value string, or a bare database
+// name on vectrURL's server. The error never quotes spec (it can hold a password).
+func PoolConfig(spec, vectrURL string) (*pgxpool.Config, error) {
+	var cfg *pgxpool.Config
+	var err error
+	if strings.ContainsAny(spec, ":=") { // a URL or key=value string
+		cfg, err = pgxpool.ParseConfig(spec)
+	} else if cfg, err = pgxpool.ParseConfig(vectrURL); err == nil { // a bare name: Vectr's server
+		cfg.ConnConfig.Database = spec
+	}
+	if err != nil {
+		return nil, errors.New("not a valid Postgres connection string")
+	}
+	return cfg, nil
+}
+
+// ImportFrom connects to spec (see PoolConfig) for the run and imports with o.
+func ImportFrom(ctx context.Context, spec, vectrURL string, o Options) (Report, error) {
+	cfg, err := PoolConfig(spec, vectrURL)
+	if err != nil {
+		return Report{}, jobs.SafeError("The Zipline database address is " + err.Error() + ".")
+	}
+	if o.ZiplineDB, err = pgxpool.NewWithConfig(ctx, cfg); err != nil {
+		return Report{}, err
+	}
+	defer o.ZiplineDB.Close()
+	return Import(ctx, o)
 }
 
 // ziplineFile is one row of Zipline's "File" table (see testdata/zipline-v4.3.2-schema.sql).
@@ -77,7 +116,7 @@ func readFiles(ctx context.Context, db *pgxpool.Pool) ([]ziplineFile, error) {
 // Import copies every Zipline file not yet in Vectr. Skips are listed in the report; an error stops
 // the run, and the report then covers the files handled so far.
 func Import(ctx context.Context, o Options) (rep Report, err error) {
-	unlock, err := lockImports(ctx, o.Store)
+	unlock, err := LockImports(ctx, o.Store)
 	if err != nil {
 		return rep, err
 	}
@@ -112,9 +151,10 @@ func Import(ctx context.Context, o Options) (rep Report, err error) {
 	return rep, nil
 }
 
-// lockImports takes LockKey on one connection held until unlock, so only one import runs at a time
-// (place replaces destination files, which is safe only without a concurrent import).
-func lockImports(ctx context.Context, st *store.Store) (unlock func(), err error) {
+// LockImports takes LockKey on one connection held until unlock, so only one import runs at a time
+// (place replaces destination files, which is safe only without a concurrent import). The Vectr
+// import takes it too.
+func LockImports(ctx context.Context, st *store.Store) (unlock func(), err error) {
 	conn, err := st.Pool.Acquire(ctx)
 	if err != nil {
 		return nil, err
@@ -123,7 +163,7 @@ func lockImports(ctx context.Context, st *store.Store) (unlock func(), err error
 	if err := conn.QueryRow(ctx, "SELECT pg_try_advisory_lock($1)", LockKey).Scan(&ok); err != nil || !ok {
 		conn.Release()
 		if err == nil {
-			err = errors.New("Another import is already running.")
+			err = jobs.SafeError("Another import is already running.")
 		}
 		return nil, err
 	}

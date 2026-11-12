@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"sync"
 
+	"github.com/tagged/vectr/internal/jobs"
 	"github.com/tagged/vectr/internal/store"
 )
 
@@ -45,16 +46,35 @@ func (s *server) startUpload(w http.ResponseWriter, r *http.Request) {
 	if !s.allowUpload(w, r, settings.RateLimit) {
 		return
 	}
-	opts, ok := s.uploadOptions(w, r, settings)
-	if !ok {
-		return
-	}
-	if msg := disabledExt(in.Filename, settings.DisabledExt); msg != "" {
-		writeError(w, http.StatusBadRequest, msg)
-		return
-	}
-	if in.Size > limit {
-		tooBig(w, limit)
+	var opts UploadOptions
+	switch r.Header.Get("X-Vectr-Purpose") {
+	case "":
+		var ok bool
+		if opts, ok = s.uploadOptions(w, r, settings); !ok {
+			return
+		}
+		if msg := DisabledExt(in.Filename, settings.DisabledExt); msg != "" {
+			writeError(w, http.StatusBadRequest, msg)
+			return
+		}
+		if in.Size > limit {
+			tooBig(w, limit)
+			return
+		}
+	case "import":
+		// A restore, not one file (spec §13): the zip has no size limit, name or conversion;
+		// the import checks each file inside it.
+		if _, token := uploaderFrom(r); token {
+			writeError(w, http.StatusForbidden, "Imports need a signed-in session.")
+			return
+		}
+		if s.Jobs == nil || s.ImportVectr == nil {
+			writeError(w, http.StatusServiceUnavailable, "Imports are unavailable.")
+			return
+		}
+		opts.Purpose = "import"
+	default:
+		writeError(w, http.StatusBadRequest, "X-Vectr-Purpose is not valid.")
 		return
 	}
 	if pieces(in.Size, s.Config.ChunkBytes) > maxPieces { // bounds the received/missing lists
@@ -122,7 +142,7 @@ func (s *server) putPiece(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if u.FileName != nil {
+	if u.FileName != nil || u.JobID != nil {
 		writeError(w, http.StatusConflict, "This upload is already finished.")
 		return
 	}
@@ -185,6 +205,10 @@ func (s *server) uploadStatus(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	if u.JobID != nil {
+		writeJSON(w, http.StatusOK, map[string]any{"chunkBytes": u.ChunkBytes, "received": []int64{}, "job": *u.JobID})
+		return
+	}
 	if u.FileName != nil {
 		var opts UploadOptions
 		if err := json.Unmarshal(u.Options, &opts); err != nil {
@@ -236,6 +260,19 @@ func (s *server) completeUpload(w http.ResponseWriter, r *http.Request) {
 		s.saveFailed(w, "read upload options", err)
 		return
 	}
+	if u.JobID != nil { // a retried import complete
+		j, err := s.Store.JobByID(ctx, *u.JobID)
+		if errors.Is(err, store.ErrNotFound) { // the job was deleted since
+			writeError(w, http.StatusNotFound, "Upload not found.")
+			return
+		}
+		if err != nil {
+			s.saveFailed(w, "read import job", err)
+			return
+		}
+		writeJSON(w, http.StatusAccepted, j)
+		return
+	}
 	base, err := s.savedLinkBase(ctx, userFrom(r), opts.Domain)
 	if err != nil {
 		s.saveFailed(w, "read upload domain", err)
@@ -273,6 +310,10 @@ func (s *server) completeUpload(w http.ResponseWriter, r *http.Request) {
 		s.saveFailed(w, "join pieces", err)
 		return
 	}
+	if opts.Purpose == "import" {
+		s.startImport(ctx, w, u, tmp)
+		return
+	}
 	f, err := s.finalize(ctx, userFrom(r), tmp, u.Filename, u.Size, opts, settings)
 	if err != nil {
 		s.saveFailed(w, "finalize", err)
@@ -288,6 +329,41 @@ func (s *server) completeUpload(w http.ResponseWriter, r *http.Request) {
 		s.Logger.Printf("upload: remove pieces of %s: %v", u.ID, err) // the janitor's sweep retries
 	}
 	uploaded(w, base, settings.Route, f)
+}
+
+// startImport moves an import upload's joined zip (tmp) to ImportPath, outside the temp folder so
+// clear-temp never removes it while its job waits, and starts the import-vectr job, which deletes
+// the zip when done. On failure the zip goes and the pieces stay, so the client can retry.
+func (s *server) startImport(ctx context.Context, w http.ResponseWriter, u store.Upload, tmp string) {
+	dest := s.Storage.ImportPath(u.ID)
+	err := os.MkdirAll(s.Storage.ImportDir(), 0o700)
+	if err == nil {
+		err = s.Rename(tmp, dest)
+	}
+	if err != nil {
+		os.Remove(tmp)
+		s.saveFailed(w, "move import zip", err)
+		return
+	}
+	j, err := s.Jobs.Start(ctx, "import-vectr", &u.UserID, map[string]string{"upload": u.ID})
+	if err != nil {
+		os.Remove(dest)
+		if errors.Is(err, jobs.ErrBusy) {
+			writeError(w, http.StatusConflict, "An import is already running.")
+			return
+		}
+		s.saveFailed(w, "start import", err)
+		return
+	}
+	// Pieces go only once the job is recorded: a retry before that starts the import again (its
+	// files are then skipped as taken), never loses it.
+	if err := s.Store.FinishUploadJob(ctx, u.ID, j.ID); err != nil {
+		s.Logger.Printf("upload: record import job %d of %s: %v", j.ID, u.ID, err)
+	} else if err := s.RemoveAll(s.Storage.UploadDir(u.ID)); err != nil {
+		s.Logger.Printf("upload: remove pieces of %s: %v", u.ID, err) // the janitor's sweep retries
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	writeJSON(w, http.StatusAccepted, j)
 }
 
 // keyedMutex is a mutex per key; an entry lives only while someone holds or waits for it.

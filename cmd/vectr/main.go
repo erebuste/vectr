@@ -22,6 +22,7 @@ import (
 	"github.com/tagged/vectr/internal/storage"
 	"github.com/tagged/vectr/internal/store"
 	"github.com/tagged/vectr/internal/thumb"
+	"github.com/tagged/vectr/internal/vectrimport"
 	"github.com/tagged/vectr/internal/zipline"
 	"github.com/tagged/vectr/web"
 )
@@ -97,7 +98,14 @@ func serve() error {
 		return err
 	}
 	srv := &http.Server{
-		Handler:           httpapi.New(httpapi.Deps{Store: users, Storage: st, Config: cfg, Thumbs: queue, Panel: panel, Jobs: jobRunner}),
+		Handler: httpapi.New(httpapi.Deps{Store: users, Storage: st, Config: cfg, Thumbs: queue, Panel: panel, Jobs: jobRunner,
+			ImportVectr: func(ctx context.Context, zipPath string, userID int64, settings store.ServerSettings) (any, error) {
+				return vectrimport.Import(ctx, zipPath, userID, users, st, settings)
+			},
+			ImportZipline: func(ctx context.Context, z httpapi.ZiplineImport) (any, error) {
+				return zipline.ImportFrom(ctx, z.DatabaseURL, cfg.DatabaseURL, zipline.Options{UploadsDir: z.UploadsDir,
+					Store: users, Storage: st, UserID: z.UserID, DryRun: z.DryRun})
+			}}),
 		ReadHeaderTimeout: 30 * time.Second,
 	}
 	jobsDone := make(chan struct{})
@@ -140,15 +148,9 @@ func importZipline(args []string) error {
 	if err := db.Migrate(ctx, pool); err != nil {
 		return err
 	}
-	var zcfg *pgxpool.Config
-	if strings.ContainsAny(*ziplineDB, ":=") { // a URL or key=value string
-		zcfg, err = pgxpool.ParseConfig(*ziplineDB)
-	} else if zcfg, err = pgxpool.ParseConfig(cfg.DatabaseURL); err == nil { // a bare name: Vectr's server
-		zcfg.ConnConfig.Database = *ziplineDB
-	}
+	zcfg, err := zipline.PoolConfig(*ziplineDB, cfg.DatabaseURL)
 	if err != nil {
-		// The parse error can quote the connection string, password included.
-		return errors.New("-zipline-db is not a valid Postgres connection string")
+		return errors.New("-zipline-db is " + err.Error())
 	}
 	zpool, err := pgxpool.NewWithConfig(ctx, zcfg)
 	if err != nil {

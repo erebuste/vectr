@@ -57,6 +57,24 @@ func (s *Store) UserJobs(ctx context.Context, userID int64, kind string) ([]Job,
 	return pgx.CollectRows(rows, func(r pgx.CollectableRow) (Job, error) { return scanJob(r) })
 }
 
+// ImportJobs are the latest 100 import jobs of every user and the server.
+func (s *Store) ImportJobs(ctx context.Context) ([]Job, error) {
+	rows, err := s.Pool.Query(ctx, `SELECT `+jobCols+` FROM jobs
+		WHERE kind IN ('import-vectr','import-zipline') ORDER BY id DESC LIMIT 100`)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, func(r pgx.CollectableRow) (Job, error) { return scanJob(r) })
+}
+
+// ImportWaiting reports whether a queued or running import-vectr job reads split upload id's zip.
+func (s *Store) ImportWaiting(ctx context.Context, id string) (bool, error) {
+	var ok bool
+	err := s.Pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM jobs WHERE kind='import-vectr'
+		AND state IN ('queued','running') AND params->>'upload'=$1)`, id).Scan(&ok)
+	return ok, err
+}
+
 func (s *Store) RunJob(ctx context.Context, id int64) error {
 	tag, err := s.Pool.Exec(ctx, `UPDATE jobs SET state='running' WHERE id=$1 AND state='queued'`, id)
 	if err == nil && tag.RowsAffected() == 0 {

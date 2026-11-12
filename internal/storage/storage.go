@@ -1,6 +1,7 @@
 // Package storage owns the data folder layout:
 // files/<name>, thumbs/<name>.jpg, previews/<name>.mp4, tmp/, tmp/uploads/<upload id>/<index>,
-// and exports/<job id>.zip (with .building while being written, outside the temp folder).
+// exports/<job id>.zip (with .building while being written, outside the temp folder),
+// and imports/<upload id>.zip (an uploaded export waiting for, or read by, its import job).
 package storage
 
 import (
@@ -114,4 +115,8 @@ func (s *Storage) ExportPath(id int64) string {
 	return filepath.Join(s.ExportDir(), strconv.FormatInt(id, 10)+".zip")
 }
 func (s *Storage) ExportPartialPath(id int64) string { return s.ExportPath(id) + ".building" }
-func (s *Storage) UploadDir(id string) string        { return filepath.Join(s.Dir, "tmp", "uploads", id) }
+func (s *Storage) ImportDir() string                 { return filepath.Join(s.Dir, "imports") }
+
+// ImportPath is where split upload id's zip waits for its import job; id is a UUID from the database.
+func (s *Storage) ImportPath(id string) string { return filepath.Join(s.ImportDir(), id+".zip") }
+func (s *Storage) UploadDir(id string) string  { return filepath.Join(s.Dir, "tmp", "uploads", id) }

@@ -77,8 +77,38 @@ func Sweep(ctx context.Context, st *store.Store, sg *storage.Storage, now time.T
 		}
 		removed++
 	}
-	n, err := SweepTemp(ctx, st, sg, now, uploadMaxAge, nil)
+	n, err := sweepImports(ctx, st, sg, now)
+	removed += n
+	errs = append(errs, err)
+	n, err = SweepTemp(ctx, st, sg, now, uploadMaxAge, nil)
 	return removed + n, errors.Join(append(errs, err)...)
+}
+
+// sweepImports removes import zips older than 24 hours that no waiting job reads: an import job
+// deletes its zip itself, so these were left by a restart.
+func sweepImports(ctx context.Context, st *store.Store, sg *storage.Storage, now time.Time) (removed int, err error) {
+	entries, err := os.ReadDir(sg.ImportDir())
+	if errors.Is(err, os.ErrNotExist) {
+		return 0, nil
+	}
+	var errs []error
+	for _, e := range entries {
+		id, ok := strings.CutSuffix(e.Name(), ".zip")
+		info, ierr := e.Info()
+		if !ok || !e.Type().IsRegular() || ierr != nil || now.Sub(info.ModTime()) <= uploadMaxAge {
+			continue
+		}
+		if waiting, err := st.ImportWaiting(ctx, id); err != nil || waiting {
+			errs = append(errs, err)
+			continue
+		}
+		if err := os.Remove(filepath.Join(sg.ImportDir(), e.Name())); err != nil && !errors.Is(err, os.ErrNotExist) {
+			errs = append(errs, err)
+			continue
+		}
+		removed++
+	}
+	return removed, errors.Join(append(errs, err)...)
 }
 
 // SweepTemp shares the janitor's temp rules with the clear-temp action: only

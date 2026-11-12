@@ -14,7 +14,15 @@ import (
 	"github.com/tagged/vectr/internal/store"
 )
 
-type exportFile struct {
+// SafeFileName reports whether name can be used as one entry of files/ (and of an export zip):
+// not empty, not . or .., no separators or NUL.
+func SafeFileName(name string) bool {
+	return name != "" && name != "." && name != ".." && !strings.ContainsAny(name, "/\\\x00")
+}
+
+// ExportFile is one entry of an export's files.json; the Vectr import reads the same shape.
+// Zips made before the protection fields existed lack them, which reads as no protection.
+type ExportFile struct {
 	Name         string     `json:"name"`
 	OriginalName string     `json:"originalName"`
 	Mime         string     `json:"mime"`
@@ -51,17 +59,17 @@ func exportName(username string, at time.Time) string {
 // writeExport is shared by the legacy streaming route and background jobs.
 func (s *server) writeExport(ctx context.Context, w io.Writer, userID int64) error {
 	zw := zip.NewWriter(contextWriter{ctx, w})
-	metadata := []exportFile{}
+	metadata := []ExportFile{}
 	err := s.Store.WalkUserFiles(ctx, userID, func(f store.File) error {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		entry := exportFile{Name: f.Name, OriginalName: f.OriginalName, Mime: f.Mime,
+		entry := ExportFile{Name: f.Name, OriginalName: f.OriginalName, Mime: f.Mime,
 			Size: f.Size, CreatedAt: f.CreatedAt.UTC().Format(time.RFC3339), Application: f.Application,
 			ExpiresAt: f.ExpiresAt, MaxViews: f.MaxViews, Views: f.Views, PasswordHash: f.PasswordHash, KeepName: f.KeepName}
 		// Stored names are also untrusted: never read outside files/ or emit archive paths
 		// with separators or traversal. ':' is legal in a ZIP entry (Zipline import keeps it).
-		if f.Name == "" || f.Name == "." || f.Name == ".." || strings.ContainsAny(f.Name, "/\\\x00") {
+		if !SafeFileName(f.Name) {
 			entry.Missing, entry.Skipped = true, "name is not safe in a zip"
 			metadata = append(metadata, entry)
 			return nil
