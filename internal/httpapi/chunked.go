@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strconv"
 	"sync"
+	"time"
 
 	"github.com/tagged/vectr/internal/jobs"
 	"github.com/tagged/vectr/internal/store"
@@ -72,6 +73,17 @@ func (s *server) startUpload(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusServiceUnavailable, "Imports are unavailable.")
 			return
 		}
+		free, err := s.FreeBytes(s.Storage.Dir)
+		if err != nil {
+			s.saveFailed(w, "read free disk space", err)
+			return
+		}
+		// The pieces and the joined zip are on disk together (later the zip and the imported
+		// files), and importReserve stays free for everything else.
+		if in.Size > (free-importReserve)/2 {
+			writeError(w, http.StatusInsufficientStorage, "There isn't enough free disk space for this import.")
+			return
+		}
 		opts.Purpose = "import"
 	default:
 		writeError(w, http.StatusBadRequest, "X-Vectr-Purpose is not valid.")
@@ -94,6 +106,10 @@ func (s *server) startUpload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	u, err := s.Store.CreateUpload(ctx, userFrom(r).ID, in.Filename, in.Size, s.Config.ChunkBytes, options)
+	if errors.Is(err, store.ErrTaken) { // only import uploads are limited, to one unfinished each
+		writeError(w, http.StatusConflict, "An import upload is already in progress. Finish it, or wait a day for it to expire.")
+		return
+	}
 	if err != nil {
 		s.saveFailed(w, "create upload", err)
 		return
@@ -126,7 +142,10 @@ func (s *server) ownUpload(w http.ResponseWriter, r *http.Request, id string) (s
 	return u, true
 }
 
-const maxPieces = 100000
+const (
+	maxPieces     = 100000
+	importReserve = 1 << 30 // free disk space an import upload leaves alone
+)
 
 // pieces is ceil(size/chunkBytes) for positive operands, without overflow.
 func pieces(size, chunkBytes int64) int64 { return 1 + (size-1)/chunkBytes }
@@ -333,8 +352,21 @@ func (s *server) completeUpload(w http.ResponseWriter, r *http.Request) {
 
 // startImport moves an import upload's joined zip (tmp) to ImportPath, outside the temp folder so
 // clear-temp never removes it while its job waits, and starts the import-vectr job, which deletes
-// the zip when done. On failure the zip goes and the pieces stay, so the client can retry.
+// the zip when done. The caller holds the upload's lock and found no job on it; the job and its
+// record on the upload are made in one transaction, and the job is queued only after it commits,
+// so a retry either finds the job or knows none exists. On failure the zip goes and the pieces
+// stay, so the client can retry.
 func (s *server) startImport(ctx context.Context, w http.ResponseWriter, u store.Upload, tmp string) {
+	// Never replace the zip of a job that is waiting (say one recorded by an older version).
+	if waiting, err := s.Store.ImportWaiting(ctx, u.ID); err != nil || waiting {
+		os.Remove(tmp)
+		if err != nil {
+			s.saveFailed(w, "check import job", err)
+			return
+		}
+		writeError(w, http.StatusConflict, "An import is already running.")
+		return
+	}
 	dest := s.Storage.ImportPath(u.ID)
 	err := os.MkdirAll(s.Storage.ImportDir(), 0o700)
 	if err == nil {
@@ -345,9 +377,12 @@ func (s *server) startImport(ctx context.Context, w http.ResponseWriter, u store
 		s.saveFailed(w, "move import zip", err)
 		return
 	}
-	j, err := s.Jobs.Start(ctx, "import-vectr", &u.UserID, map[string]string{"upload": u.ID})
+	j, err := s.Jobs.StartWith(ctx, "import-vectr", map[string]string{"upload": u.ID},
+		func(params json.RawMessage, now time.Time) (store.Job, bool, error) {
+			return s.Store.CreateUploadJob(ctx, u.ID, "import-vectr", &u.UserID, params, now)
+		})
 	if err != nil {
-		os.Remove(dest)
+		os.Remove(dest) // no job was made, so none reads it
 		if errors.Is(err, jobs.ErrBusy) {
 			writeError(w, http.StatusConflict, "An import is already running.")
 			return
@@ -355,11 +390,7 @@ func (s *server) startImport(ctx context.Context, w http.ResponseWriter, u store
 		s.saveFailed(w, "start import", err)
 		return
 	}
-	// Pieces go only once the job is recorded: a retry before that starts the import again (its
-	// files are then skipped as taken), never loses it.
-	if err := s.Store.FinishUploadJob(ctx, u.ID, j.ID); err != nil {
-		s.Logger.Printf("upload: record import job %d of %s: %v", j.ID, u.ID, err)
-	} else if err := s.RemoveAll(s.Storage.UploadDir(u.ID)); err != nil {
+	if err := s.RemoveAll(s.Storage.UploadDir(u.ID)); err != nil {
 		s.Logger.Printf("upload: remove pieces of %s: %v", u.ID, err) // the janitor's sweep retries
 	}
 	w.Header().Set("Cache-Control", "no-store")

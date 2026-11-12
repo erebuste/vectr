@@ -69,6 +69,17 @@ func (r *Runner) Register(kind string, fn func(context.Context, store.Job) (any,
 }
 
 func (r *Runner) Start(ctx context.Context, kind string, userID *int64, params any) (store.Job, error) {
+	return r.StartWith(ctx, kind, params, func(b json.RawMessage, now time.Time) (store.Job, bool, error) {
+		j, err := r.store.CreateJob(ctx, kind, userID, b, now)
+		return j, true, err
+	})
+}
+
+// StartWith is Start with the row made by create, which may record it elsewhere in the same
+// transaction. The job is queued only after create returns, and only when it reports a new job
+// (fresh); an existing one is returned as is.
+func (r *Runner) StartWith(ctx context.Context, kind string, params any,
+	create func(params json.RawMessage, now time.Time) (j store.Job, fresh bool, err error)) (store.Job, error) {
 	if params == nil {
 		params = struct{}{}
 	}
@@ -84,12 +95,12 @@ func (r *Runner) Start(ctx context.Context, kind string, userID *int64, params a
 	if r.handlers[kind] == nil {
 		return store.Job{}, errors.New("unknown job kind")
 	}
-	j, err := r.store.CreateJob(ctx, kind, userID, b, r.now())
+	j, fresh, err := create(b, r.now())
 	if errors.Is(err, store.ErrTaken) {
 		return store.Job{}, ErrBusy
 	}
-	if err != nil {
-		return store.Job{}, err
+	if err != nil || !fresh {
+		return j, err
 	}
 	r.wg.Add(1)
 	r.queue = append(r.queue, j)

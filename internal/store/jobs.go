@@ -36,13 +36,49 @@ func scanJob(row pgx.Row) (Job, error) {
 }
 
 func (s *Store) CreateJob(ctx context.Context, kind string, userID *int64, params json.RawMessage, now time.Time) (Job, error) {
-	j, err := scanJob(s.Pool.QueryRow(ctx, `INSERT INTO jobs (kind,user_id,state,params,created_at)
+	return insertJob(ctx, s.Pool, kind, userID, params, now)
+}
+
+func insertJob(ctx context.Context, q interface {
+	QueryRow(context.Context, string, ...any) pgx.Row
+}, kind string, userID *int64, params json.RawMessage, now time.Time) (Job, error) {
+	j, err := scanJob(q.QueryRow(ctx, `INSERT INTO jobs (kind,user_id,state,params,created_at)
 		VALUES ($1,$2,'queued',$3,$4) RETURNING `+jobCols, kind, userID, params, now))
 	var pe *pgconn.PgError
 	if errors.As(err, &pe) && pe.Code == "23505" {
 		return Job{}, ErrTaken
 	}
 	return j, err
+}
+
+// CreateUploadJob creates a job for split upload id and records it on the upload in one
+// transaction, so neither exists without the other. If the upload already has a job, that job is
+// returned with fresh false and nothing is created.
+func (s *Store) CreateUploadJob(ctx context.Context, id, kind string, userID *int64, params json.RawMessage,
+	now time.Time) (j Job, fresh bool, err error) {
+	tx, err := s.Pool.Begin(ctx)
+	if err != nil {
+		return Job{}, false, err
+	}
+	defer tx.Rollback(ctx)
+	var existing *int64
+	if err := tx.QueryRow(ctx, `SELECT job_id FROM uploads WHERE id=$1 FOR UPDATE`, id).Scan(&existing); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			err = ErrNotFound
+		}
+		return Job{}, false, err
+	}
+	if existing != nil {
+		j, err = scanJob(tx.QueryRow(ctx, `SELECT `+jobCols+` FROM jobs WHERE id=$1`, *existing))
+		return j, false, err
+	}
+	if j, err = insertJob(ctx, tx, kind, userID, params, now); err != nil {
+		return Job{}, false, err
+	}
+	if _, err := tx.Exec(ctx, `UPDATE uploads SET job_id=$2 WHERE id=$1`, id, j.ID); err != nil {
+		return Job{}, false, err
+	}
+	return j, true, tx.Commit(ctx)
 }
 
 func (s *Store) JobByID(ctx context.Context, id int64) (Job, error) {

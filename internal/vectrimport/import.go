@@ -30,16 +30,55 @@ type Report struct {
 	Found    int    `json:"found"`
 	Imported int    `json:"imported"`
 	Skipped  []Skip `json:"skipped"`
+	Unlisted int    `json:"unlisted,omitempty"`
+	Note     string `json:"note,omitempty"`
 }
 
-// ponytail: files.json is streamed entry by entry but one entry is decoded whole; this cap bounds a
-// hostile one. Real exports stay far below it (about 300 bytes per file).
-const metaLimit = 256 << 20
+const (
+	// files.json is read entry by entry, but the decoder buffers one value (or a run of whitespace)
+	// whole: this caps it. A real export takes a few hundred bytes per file.
+	metaLimit  = 64 << 20
+	maxEntries = 100_000 // zip entries besides files.json, and files.json records
+	maxListed  = 1000    // skipped files listed in the report
+)
 
 var (
-	errNotExport = jobs.SafeError("This is not a Vectr export zip.")
-	errBadMeta   = jobs.SafeError("files.json in the zip is not valid.")
+	errNotExport     = jobs.SafeError("This is not a Vectr export zip.")
+	errBadMeta       = jobs.SafeError("files.json in the zip is not valid.")
+	errMetaDamaged   = jobs.SafeError("files.json in the zip is damaged.")
+	errMetaTooBig    = jobs.SafeError("files.json is larger than the limit of 64 MiB.")
+	errTooManyFiles  = jobs.SafeError(fmt.Sprintf("The zip holds too many files (the limit is %d).", maxEntries))
+	errTooManyListed = jobs.SafeError(fmt.Sprintf("files.json lists too many files (the limit is %d).", maxEntries))
 )
+
+// metaReader reads files.json, telling a read past metaLimit and a damaged zip entry apart from EOF.
+type metaReader struct {
+	r io.Reader
+	n int64
+}
+
+func (m *metaReader) Read(b []byte) (int, error) {
+	n, err := m.r.Read(b)
+	if m.n += int64(n); m.n > metaLimit {
+		return n, errMetaTooBig
+	}
+	if err != nil && err != io.EOF {
+		err = damaged{err}
+	}
+	return n, err
+}
+
+// metaError is the user-facing error for a failed files.json read or decode.
+func metaError(err error) error {
+	var d damaged
+	switch {
+	case errors.Is(err, errMetaTooBig):
+		return errMetaTooBig
+	case errors.As(err, &d):
+		return errMetaDamaged
+	}
+	return errBadMeta
+}
 
 // Import copies every listed file not skipped into userID's account under the server settings.
 // Skips are listed in the report; an error stops the run, and the report then covers the files
@@ -55,6 +94,9 @@ func Import(ctx context.Context, zipPath string, userID int64, st *store.Store, 
 		return rep, errNotExport
 	}
 	defer zr.Close()
+	if len(zr.File) > maxEntries+1 {
+		return rep, errTooManyFiles
+	}
 	var meta *zip.File
 	entries := map[string][]*zip.File{}
 	for _, f := range zr.File {
@@ -77,31 +119,47 @@ func Import(ctx context.Context, zipPath string, userID int64, st *store.Store, 
 	defer unlock()
 	mr, err := meta.Open()
 	if err != nil {
-		return rep, errBadMeta
+		return rep, errMetaDamaged
 	}
 	defer mr.Close()
-	dec := json.NewDecoder(io.LimitReader(mr, metaLimit))
+	dec := json.NewDecoder(&metaReader{r: mr})
 	if t, err := dec.Token(); err != nil || t != json.Delim('[') {
-		return rep, errBadMeta
+		return rep, metaError(err)
 	}
 	for dec.More() {
 		if err := ctx.Err(); err != nil {
 			return rep, err
 		}
+		if rep.Found == maxEntries {
+			return rep, errTooManyListed
+		}
 		var e httpapi.ExportFile
 		if err := dec.Decode(&e); err != nil {
-			return rep, errBadMeta
+			return rep, metaError(err)
 		}
 		rep.Found++
 		skip, err := importOne(ctx, e, entries[e.Name], userID, st, sg, settings)
 		if err != nil {
 			return rep, fmt.Errorf("import %q: %w", e.Name, err)
 		}
-		if skip != "" {
-			rep.Skipped = append(rep.Skipped, Skip{Name: e.Name, Reason: skip})
-		} else {
+		switch {
+		case skip == "":
 			rep.Imported++
+		case len(rep.Skipped) < maxListed:
+			rep.Skipped = append(rep.Skipped, Skip{Name: e.Name, Reason: skip})
+		default:
+			rep.Unlisted++
+			rep.Note = fmt.Sprintf("Only the first %d skipped files are listed.", maxListed)
 		}
+	}
+	// More stops at the closing bracket, at a syntax error and at a read error alike: only a
+	// closing bracket followed by the end of the file (which also checks the zip's checksum) is a
+	// complete files.json.
+	if t, err := dec.Token(); err != nil || t != json.Delim(']') {
+		return rep, metaError(err)
+	}
+	if _, err := dec.Token(); err != io.EOF {
+		return rep, metaError(err)
 	}
 	return rep, nil
 }
@@ -132,6 +190,9 @@ func importOne(ctx context.Context, e httpapi.ExportFile, zfs []*zip.File, userI
 		return "the zip holds this name more than once", nil
 	case !zfs[0].Mode().IsRegular():
 		return "not a regular file", nil
+	case e.PasswordHash != nil && !httpapi.ValidPasswordHash(*e.PasswordHash):
+		// Never imported unprotected, and never with a hash that costs more than Vectr's own.
+		return "password in a form Vectr cannot check", nil
 	}
 	for _, name := range []string{e.Name, e.OriginalName} {
 		if msg := httpapi.DisabledExt(name, settings.DisabledExt); msg != "" {

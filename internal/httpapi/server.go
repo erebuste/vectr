@@ -44,6 +44,7 @@ type Deps struct {
 	// (those packages import this one). nil: that import is unavailable.
 	ImportVectr   func(ctx context.Context, zipPath string, userID int64, settings store.ServerSettings) (any, error)
 	ImportZipline func(ctx context.Context, z ZiplineImport) (any, error)
+	FreeBytes     func(dir string) (int64, error) // nil: the file system's free space; seam for tests
 }
 
 type server struct {
@@ -74,6 +75,9 @@ func New(d Deps) http.Handler {
 	}
 	if d.Convert == nil {
 		d.Convert = convert.Image
+	}
+	if d.FreeBytes == nil {
+		d.FreeBytes = freeBytes
 	}
 	s := &server{Deps: d, throttle: NewThrottle(d.Now), unlockThrottle: NewThrottle(d.Now), registerThrottle: NewThrottle(d.Now)}
 	if s.Jobs != nil {

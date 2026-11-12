@@ -5,15 +5,20 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"hash/crc32"
 	"io/fs"
 	"net/http"
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/tagged/vectr/internal/httpapi"
+	"github.com/tagged/vectr/internal/jobs"
 	"github.com/tagged/vectr/internal/store"
 	"github.com/tagged/vectr/internal/testutil"
 	"github.com/tagged/vectr/internal/vectrimport"
@@ -66,7 +71,7 @@ type entry struct {
 	raw  *zip.FileHeader // written with CreateRaw: body is the stored data, sizes as given
 }
 
-// makeZip writes entries and then files.json holding meta.
+// makeZip writes entries and then files.json holding meta (none when meta is "").
 func makeZip(t *testing.T, meta string, entries ...entry) string {
 	t.Helper()
 	var buf bytes.Buffer
@@ -95,14 +100,16 @@ func makeZip(t *testing.T, meta string, entries ...entry) string {
 			t.Fatal(err)
 		}
 	}
-	w, err := zw.Create("files.json")
-	if err == nil {
-		_, err = w.Write([]byte(meta))
+	if meta != "" {
+		w, err := zw.Create("files.json")
+		if err == nil {
+			_, err = w.Write([]byte(meta))
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
 	}
-	if err == nil {
-		err = zw.Close()
-	}
-	if err != nil {
+	if err := zw.Close(); err != nil {
 		t.Fatal(err)
 	}
 	path := filepath.Join(t.TempDir(), "export.zip")
@@ -118,7 +125,10 @@ func TestVectrImportRoundTrip(t *testing.T) {
 	owner := userID(t, src, "admin")
 	created := time.Date(2024, 1, 2, 3, 4, 5, 0, time.UTC)
 	expires := src.Clock.Now().Add(48 * time.Hour)
-	hash := "$argon2id$v=19$m=65536,t=1,p=2$c2FsdHNhbHQ$aGFzaGhhc2hoYXNo"
+	hash, err := httpapi.HashPassword("locked-password")
+	if err != nil {
+		t.Fatal(err)
+	}
 	maxViews := 5
 	insert(t, src, store.NewFile{UserID: owner, Name: "locked.txt", OriginalName: "secret notes.txt", Mime: "text/plain",
 		Kind: "text", PasswordHash: &hash, MaxViews: &maxViews, Views: 2, KeepName: true, CreatedAt: &created}, []byte("locked"))
@@ -277,4 +287,105 @@ func TestVectrImportNotAZip(t *testing.T) {
 	if err == nil || err.Error() != "This is not a Vectr export zip." {
 		t.Fatalf("err %v", err)
 	}
+}
+
+func importErr(t *testing.T, zipPath string) error {
+	t.Helper()
+	env := testutil.New(t)
+	rep, err := vectrimport.Import(context.Background(), zipPath, userID(t, env, "admin"), env.Store, env.Storage,
+		store.ServerSettings{MaxUploadBytes: 1 << 20})
+	var safe jobs.SafeError
+	if err == nil || !errors.As(err, &safe) {
+		t.Fatalf("found %d, imported %d, err %v: want a user-facing error", rep.Found, rep.Imported, err)
+	}
+	return err
+}
+
+// A hash with costly parameters would cost the server that much on every password attempt.
+func TestVectrImportRefusesCostlyHash(t *testing.T) {
+	ctx := context.Background()
+	env := testutil.New(t)
+	meta := `[{"name":"a.txt","originalName":"a.txt","size":1,"createdAt":"2024-01-01T00:00:00Z",
+		"passwordHash":"$argon2id$v=19$m=4194304,t=1,p=1$c2FsdHNhbHRzYWx0c2FsdA$aGFzaGhhc2hoYXNoaGFzaGhhc2hoYXNoaGFzaGhhc2g"},
+		{"name":"b.txt","originalName":"b.txt","size":1,"createdAt":"2024-01-01T00:00:00Z","passwordHash":"plain"}]`
+	zipPath := makeZip(t, meta, entry{name: "files/a.txt", body: []byte("a")}, entry{name: "files/b.txt", body: []byte("b")})
+	rep, err := vectrimport.Import(ctx, zipPath, userID(t, env, "admin"), env.Store, env.Storage, store.ServerSettings{MaxUploadBytes: 10})
+	want := vectrimport.Report{Found: 2, Skipped: []vectrimport.Skip{
+		{Name: "a.txt", Reason: "password in a form Vectr cannot check"},
+		{Name: "b.txt", Reason: "password in a form Vectr cannot check"}}}
+	if err != nil || !reflect.DeepEqual(rep, want) {
+		t.Fatalf("report %+v, %v", rep, err)
+	}
+	if _, err := env.Store.FileByName(ctx, "a.txt"); err == nil {
+		t.Fatal("a.txt imported")
+	}
+}
+
+func TestVectrImportTooManyEntries(t *testing.T) {
+	entries := make([]entry, 100_001)
+	for i := range entries {
+		entries[i] = entry{name: fmt.Sprintf("files/%d", i)}
+	}
+	if err := importErr(t, makeZip(t, `[]`, entries...)); err.Error() != "The zip holds too many files (the limit is 100000)." {
+		t.Fatal(err)
+	}
+}
+
+func TestVectrImportTooManyRecords(t *testing.T) {
+	meta := "[" + strings.Repeat(`{"name":"x"},`, 100_000) + `{"name":"x"}]`
+	if err := importErr(t, makeZip(t, meta)); err.Error() != "files.json lists too many files (the limit is 100000)." {
+		t.Fatal(err)
+	}
+}
+
+func TestVectrImportReportCapped(t *testing.T) {
+	env := testutil.New(t)
+	meta := "[" + strings.Repeat(`{"name":"x","missing":true},`, 1000) + `{"name":"x","missing":true}]`
+	rep, err := vectrimport.Import(context.Background(), makeZip(t, meta), userID(t, env, "admin"), env.Store, env.Storage,
+		store.ServerSettings{MaxUploadBytes: 10})
+	if err != nil || rep.Found != 1001 || len(rep.Skipped) != 1000 || rep.Unlisted != 1 || rep.Note != "Only the first 1000 skipped files are listed." {
+		t.Fatalf("found %d, listed %d, unlisted %d, note %q, %v", rep.Found, len(rep.Skipped), rep.Unlisted, rep.Note, err)
+	}
+}
+
+func TestVectrImportBadMetadata(t *testing.T) {
+	cases := map[string]string{
+		"open":     `[`,
+		"unclosed": `[{"name":"a.txt","missing":true}`,
+		"trailing": `[] []`,
+		"garbage":  `[]x`,
+		"object":   `{}`,
+	}
+	for name, meta := range cases {
+		t.Run(name, func(t *testing.T) {
+			if err := importErr(t, makeZip(t, meta)); err.Error() != "files.json in the zip is not valid." {
+				t.Fatal(err)
+			}
+		})
+	}
+	t.Run("damaged", func(t *testing.T) {
+		body := []byte(`[]`)
+		path := makeZip(t, "", entry{body: body, raw: &zip.FileHeader{Name: "files.json", Method: zip.Store,
+			CRC32: 1, CompressedSize64: 2, UncompressedSize64: 2}})
+		if err := importErr(t, path); err.Error() != "files.json in the zip is damaged." {
+			t.Fatal(err)
+		}
+	})
+	t.Run("over the cap", func(t *testing.T) {
+		var buf bytes.Buffer
+		zw := zip.NewWriter(&buf)
+		w, _ := zw.Create("files.json")
+		w.Write([]byte("["))
+		spaces := bytes.Repeat([]byte(" "), 1<<20)
+		for range 65 {
+			w.Write(spaces)
+		}
+		w.Write([]byte("]"))
+		zw.Close()
+		path := filepath.Join(t.TempDir(), "big.zip")
+		os.WriteFile(path, buf.Bytes(), 0o600)
+		if err := importErr(t, path); err.Error() != "files.json is larger than the limit of 64 MiB." {
+			t.Fatal(err)
+		}
+	})
 }

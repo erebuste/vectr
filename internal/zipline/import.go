@@ -28,6 +28,8 @@ type Options struct {
 	Storage    *storage.Storage
 	UserID     int64
 	DryRun     bool
+	// BeforePublish, when set, runs just before a file is published (a seam for race tests).
+	BeforePublish func(name string)
 }
 
 type Skip struct {
@@ -190,8 +192,8 @@ func safeName(n string) bool {
 	return n != "" && n != "." && n != ".." && !strings.ContainsAny(n, "/\\\x00")
 }
 
-// importOne places the bytes first and inserts the row last, so an interrupted run leaves at worst a
-// file without a row, which the next run replaces. A row whose bytes are missing gets them back.
+// importOne inserts the row, then places the bytes. An interrupted run leaves at worst a row
+// without bytes, which the next run restores, or bytes without a row, which the next run replaces.
 func importOne(ctx context.Context, o Options, root *os.Root, zf ziplineFile) (r result, err error) {
 	if !safeName(zf.Name) {
 		return result{skip: "name is not safe as a file name"}, nil
@@ -215,7 +217,7 @@ func importOne(ctx context.Context, o Options, root *os.Root, zf ziplineFile) (r
 		return r, err
 	}
 	// Zipline v4.3.2 hashes with node "argon2" defaults (argon2id); Vectr checks only argon2id.
-	if !restore && zf.Password != nil && !strings.HasPrefix(*zf.Password, "$argon2id$") {
+	if !restore && zf.Password != nil && !httpapi.ValidPasswordHash(*zf.Password) {
 		return result{skip: "password in a form Vectr cannot check"}, nil
 	}
 	src, size, skip, err := openSource(root, zf.Name)
@@ -232,32 +234,44 @@ func importOne(ctx context.Context, o Options, root *os.Root, zf ziplineFile) (r
 		return r, err
 	}
 	defer os.Remove(tmp) // dest is a hard link to it, so this only drops the temp name
-	if err := place(tmp, dest); err != nil {
+	mt, err := httpapi.DetectMime(tmp, zf.Name, true)
+	if err != nil {
 		return r, err
 	}
+	if o.BeforePublish != nil {
+		o.BeforePublish(zf.Name)
+	}
+	// Publish as uploads do: under the publication lock, and with the row claiming the name before
+	// any bytes move (the database makes that claim hold across processes too). A name taken since
+	// the check above is skipped; its bytes are never touched.
+	o.Storage.LockFiles()
+	defer o.Storage.UnlockFiles()
 	if restore {
+		// No replacing: bytes that appeared since the check belong to whoever placed them.
+		if err := os.Link(tmp, dest); errors.Is(err, fs.ErrExist) {
+			return result{present: true}, nil
+		} else if err != nil {
+			return r, err
+		}
 		return withSizeNote(r, size, zf.Size), nil
 	}
-	mt, err := httpapi.DetectMime(tmp, zf.Name, true)
-	if err == nil {
-		nf := store.NewFile{UserID: o.UserID, Name: zf.Name, Mime: mt, Kind: httpapi.KindOf(mt, zf.Name), Size: size,
-			PasswordHash: zf.Password, MaxViews: zf.MaxViews, ExpiresAt: zf.DeletesAt, CreatedAt: &zf.CreatedAt,
-			Views: zf.Views}
-		if zf.OriginalName != nil {
-			nf.OriginalName = *zf.OriginalName
-		}
-		_, err = o.Store.InsertFile(ctx, nf)
+	nf := store.NewFile{UserID: o.UserID, Name: zf.Name, Mime: mt, Kind: httpapi.KindOf(mt, zf.Name), Size: size,
+		PasswordHash: zf.Password, MaxViews: zf.MaxViews, ExpiresAt: zf.DeletesAt, CreatedAt: &zf.CreatedAt,
+		Views: zf.Views}
+	if zf.OriginalName != nil {
+		nf.OriginalName = *zf.OriginalName
+	}
+	f, err := o.Store.InsertFile(ctx, nf)
+	if errors.Is(err, store.ErrTaken) {
+		return result{skip: "name was taken during the import"}, nil
 	}
 	if err != nil {
-		// Take back only our own bytes: on ErrTaken another writer owns the name, and its file may
-		// already have replaced ours.
-		if mine, serr := sameFile(tmp, dest); serr == nil && mine {
-			if rerr := os.Remove(dest); rerr != nil {
-				err = errors.Join(err, rerr)
-			}
-		}
-		if errors.Is(err, store.ErrTaken) { // a duplicate name within Zipline, or a concurrent writer
-			return result{present: true}, nil
+		return r, err
+	}
+	// The name is ours now, so a file already at dest has no row: an earlier run's leftover.
+	if err := place(tmp, dest); err != nil {
+		if derr := o.Store.DeleteFile(context.WithoutCancel(ctx), f.ID); derr != nil {
+			err = errors.Join(err, derr)
 		}
 		return r, err
 	}
@@ -297,8 +311,8 @@ func openSource(root *os.Root, name string) (f *os.File, size int64, skip string
 	return f, fi.Size(), "", nil
 }
 
-// place hard-links tmp at dest, so tmp keeps identifying the bytes this run placed. A file already at
-// dest has no row (Vectr inserts rows before placing bytes), so an interrupted run left it: replace it.
+// place hard-links tmp at dest. Call it only holding dest's row: every writer claims the row before
+// placing bytes, so a file already at dest has no row (an interrupted run left it) and is replaced.
 func place(tmp, dest string) error {
 	err := os.Link(tmp, dest)
 	if errors.Is(err, fs.ErrExist) {
@@ -307,16 +321,4 @@ func place(tmp, dest string) error {
 		}
 	}
 	return err
-}
-
-func sameFile(a, b string) (bool, error) {
-	fa, err := os.Stat(a)
-	if err != nil {
-		return false, err
-	}
-	fb, err := os.Stat(b)
-	if err != nil {
-		return false, err
-	}
-	return os.SameFile(fa, fb), nil
 }

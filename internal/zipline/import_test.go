@@ -455,3 +455,26 @@ func TestImportKindComputedByVectr(t *testing.T) {
 		t.Fatalf("kind %q thumb_state %q mime %q", row.Kind, row.ThumbState, row.Mime)
 	}
 }
+
+// An upload that takes the name between the import's check and its placement keeps its bytes.
+func TestImportNameTakenDuringImport(t *testing.T) {
+	f := setup(t)
+	f.addFile(t, "race.png", pngBytes)
+	o := f.options(false)
+	o.BeforePublish = func(name string) {
+		_, err := f.env.Store.InsertFile(context.Background(), store.NewFile{UserID: f.userID, Name: name,
+			Mime: "image/gif", Kind: "gif", Size: int64(len(gifBytes))})
+		if err == nil {
+			err = os.WriteFile(f.env.Storage.FilePath(name), gifBytes, 0o644)
+		}
+		if err != nil {
+			t.Error(err)
+		}
+	}
+	wantReport(t, f.run(t, o), zipline.Report{Found: 1,
+		Skipped: []zipline.Skip{{Name: "race.png", Reason: "name was taken during the import"}}})
+	f.getBytes(t, "race.png", gifBytes)
+	if row := f.row(t, "race.png"); row.Mime != "image/gif" {
+		t.Fatalf("row replaced: %+v", row)
+	}
+}

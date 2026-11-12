@@ -14,12 +14,15 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/alexedwards/argon2id"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/tagged/vectr/internal/httpapi"
 	"github.com/tagged/vectr/internal/janitor"
+	"github.com/tagged/vectr/internal/jobs"
 	"github.com/tagged/vectr/internal/store"
 	"github.com/tagged/vectr/internal/testutil"
 )
@@ -385,4 +388,145 @@ func count(t *testing.T, j store.Job, key string) float64 {
 	}
 	n, _ := m[key].(float64)
 	return n
+}
+
+func TestCheckPasswordRefusesCostlyHash(t *testing.T) {
+	for _, c := range []struct {
+		p    argon2id.Params
+		want bool
+	}{
+		{argon2id.Params{Memory: 64 * 1024, Iterations: 1, Parallelism: 2, SaltLength: 16, KeyLength: 32}, true}, // Vectr's
+		{argon2id.Params{Memory: 64 * 1024, Iterations: 3, Parallelism: 4, SaltLength: 16, KeyLength: 32}, true}, // Zipline's
+		{argon2id.Params{Memory: 64 * 1024, Iterations: 5, Parallelism: 1, SaltLength: 16, KeyLength: 32}, false},
+		{argon2id.Params{Memory: 128 * 1024, Iterations: 1, Parallelism: 1, SaltLength: 16, KeyLength: 32}, false},
+		{argon2id.Params{Memory: 64 * 1024, Iterations: 1, Parallelism: 1, SaltLength: 4, KeyLength: 32}, false},
+		{argon2id.Params{Memory: 64 * 1024, Iterations: 1, Parallelism: 1, SaltLength: 16, KeyLength: 128}, false},
+	} {
+		hash, err := argon2id.CreateHash("pw-12345678", &c.p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if httpapi.ValidPasswordHash(hash) != c.want || httpapi.CheckPassword("pw-12345678", hash) != c.want {
+			t.Errorf("%+v: want %v", c.p, c.want)
+		}
+	}
+}
+
+func importStart(t *testing.T, env *testutil.Env, c *http.Client, size int) (int, map[string]any) {
+	t.Helper()
+	body, _ := json.Marshal(map[string]any{"filename": "export.zip", "size": size})
+	status, b := importReq(t, c, "POST", env.URL+"/api/uploads", body, map[string]string{"X-Vectr-Purpose": "import"})
+	var m map[string]any
+	json.Unmarshal(b, &m)
+	return status, m
+}
+
+func TestImportUploadDiskBound(t *testing.T) {
+	var free atomic.Int64
+	env := testutil.New(t, func(d *httpapi.Deps) {
+		d.Config.ChunkBytes = 64
+		d.FreeBytes = func(dir string) (int64, error) { return free.Load(), nil }
+	})
+	c := env.Login(t, "admin", "admin-password")
+	// The pieces and the joined zip are on disk together, and 1 GiB stays free.
+	free.Store(1<<30 + 199)
+	if status, m := importStart(t, env, c, 100); status != 507 || m["error"] != "There isn't enough free disk space for this import." {
+		t.Fatalf("start: %d %v", status, m)
+	}
+	free.Store(1<<30 + 200)
+	status, m := importStart(t, env, c, 100)
+	if status != 201 {
+		t.Fatalf("start: %d %v", status, m)
+	}
+	if status, m := importStart(t, env, c, 100); status != 409 || m["error"] != "An import upload is already in progress. Finish it, or wait a day for it to expire." {
+		t.Fatalf("second start: %d %v", status, m)
+	}
+	// Pieces cannot hold more than the declared total: no index past it, no piece longer than its share.
+	id := m["id"].(string)
+	if status, _ := importReq(t, c, "PUT", env.URL+"/api/uploads/"+id+"/2", []byte("x"), nil); status != 400 {
+		t.Fatalf("piece past the end: %d", status)
+	}
+	if status, _ := importReq(t, c, "PUT", env.URL+"/api/uploads/"+id+"/1", bytes.Repeat([]byte("x"), 37), nil); status != 400 {
+		t.Fatalf("long last piece: %d", status)
+	}
+	// Another user may start their own.
+	env.NewUser(t, "bob")
+	if status, m := importStart(t, env, env.Login(t, "bob", "bob-password"), 100); status != 201 {
+		t.Fatalf("bob: %d %v", status, m)
+	}
+}
+
+// importUpload starts an import upload of z and sends its pieces (ChunkBytes must exceed len(z)).
+func importUpload(t *testing.T, env *testutil.Env, c *http.Client, z []byte) string {
+	t.Helper()
+	status, m := importStart(t, env, c, len(z))
+	if status != 201 {
+		t.Fatalf("start: %d %v", status, m)
+	}
+	id := m["id"].(string)
+	if status, b := importReq(t, c, "PUT", env.URL+"/api/uploads/"+id+"/0", z, nil); status != 204 {
+		t.Fatalf("piece: %d %s", status, b)
+	}
+	return id
+}
+
+func TestImportCompleteAssociationFailure(t *testing.T) {
+	ctx := context.Background()
+	release := make(chan struct{})
+	env := testutil.New(t, func(d *httpapi.Deps) {
+		d.Config.ChunkBytes = 1 << 20
+		d.ImportVectr = func(ctx context.Context, zipPath string, userID int64, _ store.ServerSettings) (any, error) {
+			<-release
+			if _, err := os.Stat(zipPath); err != nil {
+				return nil, jobs.SafeError("archive gone")
+			}
+			return map[string]int{"imported": 1}, nil
+		}
+	})
+	c := env.Login(t, "admin", "admin-password")
+	id := importUpload(t, env, c, exportZip(t))
+	exec := func(sql string) {
+		if _, err := env.Store.Pool.Exec(ctx, sql); err != nil {
+			t.Fatal(err)
+		}
+	}
+	exec(`CREATE FUNCTION fail_job_link() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'injected'; END $$`)
+	exec(`CREATE TRIGGER fail_job_link BEFORE UPDATE OF job_id ON uploads FOR EACH ROW EXECUTE FUNCTION fail_job_link()`)
+	first, b := importReq(t, c, "POST", env.URL+"/api/uploads/"+id+"/complete", nil, nil)
+	exec(`DROP TRIGGER fail_job_link ON uploads`)
+	if first == 202 {
+		t.Errorf("complete without its job recorded: %d %s", first, b)
+	}
+	status, b := importReq(t, c, "POST", env.URL+"/api/uploads/"+id+"/complete", nil, nil)
+	close(release)
+	if status != 202 {
+		t.Fatalf("retry: %d %s", status, b)
+	}
+	env.Jobs.Wait()
+	list := importJobs(t, c, env.URL+"/api/imports")
+	if len(list) != 1 || list[0].State != "done" {
+		t.Fatalf("jobs: %+v", list)
+	}
+}
+
+func TestImportConcurrentCompletes(t *testing.T) {
+	env := testutil.New(t, func(d *httpapi.Deps) { d.Config.ChunkBytes = 1 << 20 })
+	c := env.Login(t, "admin", "admin-password")
+	id := importUpload(t, env, c, exportZip(t))
+	var wg sync.WaitGroup
+	var got [2]store.Job
+	for i := range got {
+		wg.Go(func() {
+			status, b := importReq(t, c, "POST", env.URL+"/api/uploads/"+id+"/complete", nil, nil)
+			if status != 202 || json.Unmarshal(b, &got[i]) != nil {
+				t.Errorf("complete %d: %d %s", i, status, b)
+			}
+		})
+	}
+	wg.Wait()
+	env.Jobs.Wait()
+	list := importJobs(t, c, env.URL+"/api/imports")
+	if got[0].ID != got[1].ID || len(list) != 1 || list[0].State != "done" || count(t, list[0], "imported") != 2 {
+		t.Fatalf("replies %v %v, jobs %+v", got[0].ID, got[1].ID, list)
+	}
 }

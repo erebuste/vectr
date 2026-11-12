@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/http"
 	"regexp"
+	"runtime"
 	"strings"
 	"time"
 
@@ -30,7 +31,21 @@ func ValidPassword(p string) bool { return len([]rune(p)) >= minPassword }
 
 func HashPassword(pw string) (string, error) { return argon2id.CreateHash(pw, argon2id.DefaultParams) }
 
+// ValidPasswordHash reports whether hash is an argon2id (v=19) hash Vectr will check: at most
+// 64 MiB and 4 passes (Vectr's own hashes use 64 MiB and 1 pass, Zipline v4.3.2's 64 MiB and 3),
+// with sane thread, salt and key sizes. Anything costlier could stall the server on each attempt.
+func ValidPasswordHash(hash string) bool {
+	p, salt, key, err := argon2id.DecodeHash(hash)
+	return err == nil && p.Memory <= 64*1024 && p.Memory >= 8*uint32(p.Parallelism) &&
+		p.Iterations >= 1 && p.Iterations <= 4 && p.Parallelism >= 1 && int(p.Parallelism) <= max(64, runtime.NumCPU()) &&
+		len(salt) >= 8 && len(salt) <= 64 && len(key) >= 16 && len(key) <= 64
+}
+
+// CheckPassword fails closed on a hash outside ValidPasswordHash's bounds, without hashing.
 func CheckPassword(pw, hash string) bool {
+	if !ValidPasswordHash(hash) {
+		return false
+	}
 	ok, err := argon2id.ComparePasswordAndHash(pw, hash)
 	return err == nil && ok
 }

@@ -187,8 +187,8 @@ func SweepTemp(ctx context.Context, st *store.Store, sg *storage.Storage, now ti
 
 // SweepOrphans removes files/ entries (with their thumbnail and preview) that have no row and
 // were last written over 24 hours ago, such as bytes a failed delete left behind. The age check
-// spares bytes still on their way in: finalize inserts the row before the rename, but Zipline
-// import places the bytes first. Export artifacts whose job row was cascaded away
+// spares bytes of a row deleted just now (every writer inserts the row before placing bytes).
+// Export artifacts whose job row was cascaded away
 // with a deleted user are also removed after 7 days.
 // ponytail: reads the whole files/ folder; run it rarely (Run does daily).
 func SweepOrphans(ctx context.Context, st *store.Store, sg *storage.Storage, now time.Time) (removed int, err error) {

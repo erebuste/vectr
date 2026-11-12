@@ -34,10 +34,16 @@ func scanUpload(row pgx.Row) (Upload, error) {
 	return u, err
 }
 
+// CreateUpload returns ErrTaken when the user already has an unfinished import upload.
 func (s *Store) CreateUpload(ctx context.Context, userID int64, filename string, size, chunkBytes int64,
 	options []byte) (Upload, error) {
-	return scanUpload(s.Pool.QueryRow(ctx, `INSERT INTO uploads (id, user_id, filename, size, chunk_bytes, options)
+	u, err := scanUpload(s.Pool.QueryRow(ctx, `INSERT INTO uploads (id, user_id, filename, size, chunk_bytes, options)
 		VALUES (gen_random_uuid(), $1, $2, $3, $4, $5) RETURNING `+uploadCols, userID, filename, size, chunkBytes, options))
+	var pe *pgconn.PgError
+	if errors.As(err, &pe) && pe.Code == "23505" {
+		return Upload{}, ErrTaken
+	}
+	return u, err
 }
 
 // UploadByID returns ErrNotFound for an unknown id or one that is not a UUID.
@@ -48,12 +54,6 @@ func (s *Store) UploadByID(ctx context.Context, id string) (Upload, error) {
 // FinishUpload records the file a split upload became.
 func (s *Store) FinishUpload(ctx context.Context, id, fileName string) error {
 	_, err := s.Pool.Exec(ctx, "UPDATE uploads SET file_name = $2 WHERE id = $1", id, fileName)
-	return err
-}
-
-// FinishUploadJob records the import job a split upload started.
-func (s *Store) FinishUploadJob(ctx context.Context, id string, jobID int64) error {
-	_, err := s.Pool.Exec(ctx, "UPDATE uploads SET job_id = $2 WHERE id = $1", id, jobID)
 	return err
 }
 
