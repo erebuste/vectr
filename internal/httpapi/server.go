@@ -49,6 +49,8 @@ type Deps struct {
 
 	// HashSlots bounds concurrent argon2id work (64 MiB each). nil: runtime.NumCPU() slots; seam for tests
 	HashSlots chan struct{}
+	// BodyIdleTimeout is the longest wait for more of a request body. 0: 2 minutes
+	BodyIdleTimeout time.Duration
 }
 
 type server struct {
@@ -86,6 +88,9 @@ func New(d Deps) http.Handler {
 	}
 	if d.Config.ImportRoot == "" {
 		d.Config.ImportRoot = config.DefaultImportRoot
+	}
+	if d.BodyIdleTimeout == 0 {
+		d.BodyIdleTimeout = 2 * time.Minute
 	}
 	if d.HashSlots == nil {
 		d.HashSlots = make(chan struct{}, runtime.NumCPU())
@@ -161,7 +166,7 @@ func New(d Deps) http.Handler {
 	mux.HandleFunc("/api/", s.apiNotFound) // unknown /api paths stay JSON, not the panel
 	// "GET /" conflicts with the method-agnostic "/api/" subtree, and the file route
 	// changes at runtime, so both live in a wrapper. /api, /raw and /healthz stay on mux.
-	return panelFallback{mux: mux, srv: s}
+	return idleBodies(panelFallback{mux: mux, srv: s}, d.BodyIdleTimeout)
 }
 
 // panelFallback serves the file route (settings.Route) and, for other GET and HEAD
@@ -236,4 +241,32 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
 	json.NewEncoder(w).Encode(v)
+}
+
+// idleBodies gives every request body a read deadline of idle from each Read, so a client that
+// stops sending is cut off while a slow but steady multi-GB upload never is (a whole-request
+// ReadTimeout would kill those). At the end of the body the deadline is cleared: net/http's
+// background read for a closed connection must not cancel a long-running handler.
+func idleBodies(h http.Handler, idle time.Duration) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Body != nil && r.Body != http.NoBody {
+			r.Body = idleBody{r.Body, http.NewResponseController(w), idle}
+		}
+		h.ServeHTTP(w, r)
+	})
+}
+
+type idleBody struct {
+	io.ReadCloser
+	rc   *http.ResponseController
+	idle time.Duration
+}
+
+func (b idleBody) Read(p []byte) (int, error) {
+	b.rc.SetReadDeadline(time.Now().Add(b.idle)) // ErrNotSupported (tests' recorders): no deadline
+	n, err := b.ReadCloser.Read(p)
+	if err == io.EOF {
+		b.rc.SetReadDeadline(time.Time{})
+	}
+	return n, err
 }

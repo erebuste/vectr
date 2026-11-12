@@ -1,8 +1,11 @@
 package httpapi_test
 
 import (
+	"bufio"
 	"context"
+	"crypto/tls"
 	"encoding/json"
+	"fmt"
 	"github.com/tagged/vectr/internal/httpapi"
 	"io"
 	"log"
@@ -426,5 +429,52 @@ func TestChangePasswordThrottled(t *testing.T) {
 	env.Clock.Advance(61 * time.Second)
 	if res := postJSON(t, c, env.URL+"/api/me/password", `{"current":"admin-password","new":"brand-new-pass"}`); res.StatusCode != 204 {
 		t.Fatalf("after the lock: %d", res.StatusCode)
+	}
+}
+
+// A client that stops sending its request body is cut off after the idle timeout instead of
+// holding the handler forever; a body that keeps arriving is never cut off.
+func TestStalledBodyTimesOut(t *testing.T) {
+	env := testutil.New(t, func(d *httpapi.Deps) { d.BodyIdleTimeout = 200 * time.Millisecond })
+	host := strings.TrimPrefix(env.URL, "https://")
+	conn, err := tls.Dial("tcp", host, &tls.Config{InsecureSkipVerify: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	fmt.Fprintf(conn, "POST /api/login HTTP/1.1\r\nHost: %s\r\nX-Requested-With: vectr\r\nContent-Type: application/json\r\nContent-Length: 100\r\n\r\n{\"user", host)
+	conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+	res, err := http.ReadResponse(bufio.NewReader(conn), nil)
+	if err != nil {
+		t.Fatalf("no reply to a stalled body: %v", err)
+	}
+	res.Body.Close()
+	if res.StatusCode != 400 {
+		t.Fatalf("status %d", res.StatusCode)
+	}
+}
+
+func TestSteadySlowBodyIsNotCutOff(t *testing.T) {
+	env := testutil.New(t, func(d *httpapi.Deps) { d.BodyIdleTimeout = 200 * time.Millisecond })
+	host := strings.TrimPrefix(env.URL, "https://")
+	conn, err := tls.Dial("tcp", host, &tls.Config{InsecureSkipVerify: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	body := fmt.Sprintf("%-100s", `{"username":"admin","password":"wrong-wrong"}`)
+	fmt.Fprintf(conn, "POST /api/login HTTP/1.1\r\nHost: %s\r\nX-Requested-With: vectr\r\nContent-Type: application/json\r\nContent-Length: 100\r\n\r\n", host)
+	for i := 0; i < 100; i += 10 { // 1 s in all, never 200 ms without data
+		conn.Write([]byte(body[i : i+10]))
+		time.Sleep(100 * time.Millisecond)
+	}
+	conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+	res, err := http.ReadResponse(bufio.NewReader(conn), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res.Body.Close()
+	if res.StatusCode != 401 {
+		t.Fatalf("status %d, want 401 (the whole body was read)", res.StatusCode)
 	}
 }

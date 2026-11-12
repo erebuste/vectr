@@ -112,6 +112,8 @@ Link guessing is separate. After 60 misses on file links (the file route and `/r
 
 Sign-in is limited too. After 5 wrong passwords for one username from one address, that pair waits 1 minute, doubling up to 15 minutes. After 10 wrong passwords for one username from any addresses, that username waits 1 minute, doubling up to 5 minutes (short, so guessing from many addresses cannot lock the owner out for long). After 20 failed sign-ins from one address in a minute (any usernames), that address waits out the minute. IPv6 clients are counted per /64 here, for file unlock and registration, and for link guessing. Password checks run a few at a time (one per CPU); when all are busy for a second, sign-in, registration, file unlock and password change answer 429 "Too many sign-in attempts. Try again in a moment." Registration checks the invite before hashing the password. Invite links use the primary domain (Admin → Domains), not the address the admin happened to use.
 
+A request body that stops arriving for 2 minutes is cut off (a slow but steady upload of any size is not), and an idle keep-alive connection closes after 2 minutes.
+
 ## Exports
 
 **Exports** builds a zip of your files in the background. You can leave the page. The list shows Queued, Building, Ready, or Failed, plus the size, the date, and any error. Download and Delete are on that row. One export runs at a time; starting another answers "An export is already running." Deleting one that is still running answers "An export is still running." A finished export is kept for 7 days, then removed. The zip holds the files and `files.json`, including each file's expiry, view limit, view count, password hash, and keep-original-name flag.

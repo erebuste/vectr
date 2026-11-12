@@ -101,6 +101,7 @@ func serve() error {
 					Store: users, Storage: st, UserID: z.UserID, DryRun: z.DryRun})
 			}}),
 		ReadHeaderTimeout: 30 * time.Second,
+		IdleTimeout:       2 * time.Minute, // between keep-alive requests; bodies have their own idle limit (httpapi)
 	}
 	jobsDone := make(chan struct{})
 	go func() { defer close(jobsDone); jobRunner.Run(ctx) }()
