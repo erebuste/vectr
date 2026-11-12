@@ -45,7 +45,7 @@ export function Upload() {
   const [nameFormat, setNameFormat] = useState("")
   const [convert, setConvert] = useState("")
   const [keepName, setKeepName] = useState("")
-  const [domain, setDomain] = useState(session.domain)
+  const [domain, setDomain] = useState("")
   const [expires, setExpires] = useState("")
   const [maxViews, setMaxViews] = useState("")
   const [password, setPassword] = useState("")

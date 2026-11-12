@@ -29,6 +29,7 @@ services:
       VECTR_ADMIN_PASSWORD: ${VECTR_ADMIN_PASSWORD:-}
       VECTR_TRUSTED_PROXIES: ${VECTR_TRUSTED_PROXIES:-}
       VECTR_CHUNK_BYTES: ${VECTR_CHUNK_BYTES:-}
+      VECTR_IMPORT_ROOT: ${VECTR_IMPORT_ROOT:-/import}
     volumes:
       - ./data:/data
       # Zipline import reads this folder. Example:

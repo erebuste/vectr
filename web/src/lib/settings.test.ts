@@ -1,5 +1,5 @@
 import { expect, test } from "vitest"
-import { formatExtList, parseExtList, pollDelay, pollDelayAfter, readActionResult } from "./settings.ts"
+import { formatExtList, jobListPhase, parseExtList, pollDelay, pollDelayAfter, readActionResult } from "./settings.ts"
 
 test("parseExtList splits, trims, lowercases, and strips one leading dot", () => {
   expect(parseExtList(" .EXE, bat ,,sh")).toEqual(["exe", "bat", "sh"])
@@ -25,6 +25,13 @@ test("pollDelayAfter backs off after a failed load and resets when jobs are know
   expect(pollDelayAfter(null, 10)).toBe(30000)
   expect(pollDelayAfter(["done"], 0)).toBeNull()
   expect(pollDelayAfter(["running"], 3)).toBe(2000)
+})
+
+test("jobListPhase hides an empty list until a load succeeds", () => {
+  expect(jobListPhase(false, 0)).toBe("pending")
+  expect(jobListPhase(false, 3)).toBe("pending")
+  expect(jobListPhase(true, 0)).toBe("empty")
+  expect(jobListPhase(true, 2)).toBe("rows")
 })
 
 test("readActionResult reads count, items and an optional note", () => {

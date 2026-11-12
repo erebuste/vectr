@@ -16,7 +16,7 @@ import { Field, FieldDescription, FieldError, FieldGroup, FieldLabel } from "@/c
 import { Input } from "@/components/ui/input"
 import { Skeleton } from "@/components/ui/skeleton"
 import { api } from "@/lib/api"
-import { errorText, isRunning, usePolledList, type AdminJob } from "@/lib/settings"
+import { errorText, isRunning, jobListPhase, usePolledList, type AdminJob } from "@/lib/settings"
 
 const required = "The database address, uploads folder and user are required."
 
@@ -172,7 +172,7 @@ export function Imports() {
   const [pending, setPending] = useState("")
   const [confirmReal, setConfirmReal] = useState(false)
   const [reload, setReload] = useState(0)
-  const { items, error: listError, ready } = usePolledList("/api/admin/imports", reload)
+  const { items, error: listError, ready, loaded } = usePolledList("/api/admin/imports", reload)
   const busy = items.some((job) => isRunning(job.state))
 
   function clearErrors() {
@@ -311,15 +311,15 @@ export function Imports() {
               <AlertDescription>{listError}</AlertDescription>
             </Alert>
           ) : null}
-          {items.length === 0 ? (
+          {jobListPhase(loaded, items.length) === "empty" ? (
             <p>No imports yet.</p>
-          ) : (
+          ) : jobListPhase(loaded, items.length) === "rows" ? (
             <ul aria-live="polite" className="flex flex-col">
               {items.map((job) => (
                 <ImportJob key={job.id} job={job} />
               ))}
             </ul>
-          )}
+          ) : null}
         </CardContent>
       </Card>
       <AlertDialog open={confirmReal} onOpenChange={setConfirmReal}>

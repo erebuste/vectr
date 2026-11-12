@@ -16,7 +16,7 @@ import { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle }
 import { FieldError } from "@/components/ui/field"
 import { api, type Session } from "@/lib/api"
 import { formatBytes } from "@/lib/format"
-import { errorText, usePolledList, type AdminJob } from "@/lib/settings"
+import { errorText, jobListPhase, usePolledList, type AdminJob } from "@/lib/settings"
 import { configureUpload, uploadImport } from "@/lib/upload"
 
 type ImportReport = {
@@ -204,6 +204,8 @@ export function Exports() {
   }
 
   const width = total === 0 ? 0 : Math.min(100, (sent / total) * 100)
+  const exportPhase = jobListPhase(exports.loaded, exports.items.length)
+  const importPhase = jobListPhase(imports.loaded, imports.items.length)
 
   return (
     <div className="mx-auto flex max-w-3xl flex-col gap-6">
@@ -226,9 +228,9 @@ export function Exports() {
               <AlertDescription>{exportError}</AlertDescription>
             </Alert>
           ) : null}
-          {!exports.ready ? (
-            <p>Loading exports…</p>
-          ) : exports.items.length === 0 ? (
+          {exportPhase === "pending" ? (
+            exports.error === "" ? <p>Loading exports…</p> : null
+          ) : exportPhase === "empty" ? (
             <p>No exports yet.</p>
           ) : (
             <ul aria-live="polite" className="flex flex-col">
@@ -290,9 +292,9 @@ export function Exports() {
             accept=".zip,application/zip"
             onChange={(event) => void onImport(event)}
           />
-          {!imports.ready ? (
-            <p>Loading imports…</p>
-          ) : imports.items.length === 0 ? (
+          {importPhase === "pending" ? (
+            imports.error === "" ? <p>Loading imports…</p> : null
+          ) : importPhase === "empty" ? (
             <p>No imports yet.</p>
           ) : (
             <ul aria-live="polite" className="flex flex-col">

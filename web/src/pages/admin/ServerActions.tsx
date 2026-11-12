@@ -18,6 +18,7 @@ import { api } from "@/lib/api"
 import {
   errorText,
   isRunning,
+  jobListPhase,
   readActionResult,
   serverActionKinds,
   usePolledList,
@@ -92,7 +93,7 @@ function JobResult({ job }: { job: AdminJob }) {
 
 export function ServerActions() {
   const [reload, setReload] = useState(0)
-  const { items, error: listError, ready } = usePolledList("/api/admin/actions", reload, serverActionKinds)
+  const { items, error: listError, ready, loaded } = usePolledList("/api/admin/actions", reload, serverActionKinds)
   const [zeroCount, setZeroCount] = useState<number | null>(null)
   const [zeroError, setZeroError] = useState("")
   const [deleteMissing, setDeleteMissing] = useState(false)
@@ -251,15 +252,15 @@ export function ServerActions() {
           <CardDescription>Running jobs refresh every 2 seconds.</CardDescription>
         </CardHeader>
         <CardContent>
-          {items.length === 0 ? (
+          {jobListPhase(loaded, items.length) === "empty" ? (
             <p>No server actions yet.</p>
-          ) : (
+          ) : jobListPhase(loaded, items.length) === "rows" ? (
             <ul aria-live="polite" className="flex flex-col">
               {items.map((job) => (
                 <JobResult key={job.id} job={job} />
               ))}
             </ul>
-          )}
+          ) : null}
         </CardContent>
       </Card>
       <AlertDialog open={confirmZero} onOpenChange={setConfirmZero}>

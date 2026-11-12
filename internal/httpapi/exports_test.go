@@ -333,8 +333,9 @@ func TestExportRunningCannotDeleteOrDownload(t *testing.T) {
 		t.Fatalf("busy: %s", b)
 	}
 	res = exportRequest(t, c, "DELETE", endpoint, http.StatusConflict)
-	if !strings.HasPrefix(res.Header.Get("Content-Type"), "text/plain") {
-		t.Fatalf("delete: %v", res.Header)
+	b, _ = io.ReadAll(res.Body)
+	if !strings.HasPrefix(res.Header.Get("Content-Type"), "application/json") || !strings.Contains(string(b), `"error":"An export is still running."`) {
+		t.Fatalf("delete: %s %s", res.Header.Get("Content-Type"), b)
 	}
 	exportRequest(t, c, "GET", endpoint+"/download", http.StatusNotFound)
 	partial := filepath.Join(e.Storage.Dir, "exports", fmt.Sprintf("%d.zip.building", j.ID))

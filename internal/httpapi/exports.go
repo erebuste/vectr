@@ -122,7 +122,7 @@ func (s *server) ownedExport(w http.ResponseWriter, r *http.Request) (store.Job,
 	}
 	if err != nil {
 		s.Logger.Printf("lookup export: %v", err)
-		plain(w, http.StatusInternalServerError, "Could not read the export.")
+		writeError(w, http.StatusInternalServerError, "Could not read the export.")
 		return store.Job{}, false
 	}
 	if j.Kind != "export" || j.UserID == nil || *j.UserID != userFrom(r).ID {
@@ -168,7 +168,7 @@ func (s *server) deleteExport(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if j.State == "queued" || j.State == "running" {
-		plain(w, http.StatusConflict, "An export is still running.")
+		writeError(w, http.StatusConflict, "An export is still running.")
 		return
 	}
 	for _, path := range []string{s.Storage.ExportPath(j.ID), s.Storage.ExportPartialPath(j.ID)} {

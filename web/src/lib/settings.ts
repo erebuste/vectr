@@ -103,12 +103,19 @@ export function isRunning(state: string): boolean {
   return state === "queued" || state === "running"
 }
 
+// jobListPhase is pending until a load succeeds, so a failed first load does not look like an empty list.
+export function jobListPhase(loaded: boolean, count: number): "pending" | "empty" | "rows" {
+  if (!loaded) return "pending"
+  return count === 0 ? "empty" : "rows"
+}
+
 // usePolledList loads a job list and polls every 2s while one of the watched jobs is open.
 // A failed load keeps polling, waiting longer each time up to 30s. The timer is cleared on unmount.
 export function usePolledList(path: string, reload: number, kinds?: readonly string[]) {
   const [items, setItems] = useState<AdminJob[]>([])
   const [error, setError] = useState("")
   const [ready, setReady] = useState(false)
+  const [loaded, setLoaded] = useState(false)
 
   useEffect(() => {
     let gone = false
@@ -121,6 +128,7 @@ export function usePolledList(path: string, reload: number, kinds?: readonly str
         failures = 0
         const relevant = kinds === undefined ? next : next.filter((item) => kinds.includes(item.kind))
         setItems(relevant)
+        setLoaded(true)
         setError("")
         const delay = pollDelayAfter(
           relevant.map((item) => item.state),
@@ -144,5 +152,5 @@ export function usePolledList(path: string, reload: number, kinds?: readonly str
     }
   }, [path, reload, kinds])
 
-  return { items, error, ready }
+  return { items, error, ready, loaded }
 }

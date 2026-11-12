@@ -94,14 +94,6 @@ function settingsBody(draft: Draft): Record<string, unknown> {
   return settings
 }
 
-function sxcuName(name: string): string {
-  const safe = name
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, "-")
-    .replace(/^-|-$/g, "")
-  return safe === "" ? "vectr.sxcu" : `vectr-${safe}.sxcu`
-}
-
 function when(value: string | null): string {
   if (!value) return "Never"
   const date = new Date(value)
@@ -228,7 +220,7 @@ export function Uploaders() {
               <Button type="button" variant="outline" onClick={() => void copyToken()}>
                 Copy
               </Button>
-              <Button type="button" variant="outline" onClick={() => downloadSxcu(token, sxcuName(tokenName))}>
+              <Button type="button" variant="outline" onClick={() => downloadSxcu(token, tokenName)}>
                 Download ShareX config
               </Button>
             </div>
