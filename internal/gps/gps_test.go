@@ -560,3 +560,41 @@ func TestStripRefusesOverlaps(t *testing.T) {
 		refused(t, name, jpegWith(t, tiff))
 	}
 }
+
+// linkedTIFF is richTIFF with the SubIFD's next link (at 134) pointing to an IFD at 170 holding
+// one ImageDescription whose 8-byte value is at desc.
+func linkedTIFF(desc uint32) []byte {
+	le := binary.LittleEndian
+	t := richTIFF()
+	le.PutUint32(t[134:], 170)
+	le.PutUint16(t[170:], 1)
+	le.PutUint16(t[172:], 0x010E)
+	le.PutUint16(t[174:], 2)
+	le.PutUint32(t[176:], 8)
+	le.PutUint32(t[180:], desc)
+	return t
+}
+
+// IFDs linked from an Exif, Interop or SubIFD are walked and protected like the rest.
+func TestStripLinkedSubIFD(t *testing.T) {
+	tiff := linkedTIFF(188)
+	copy(tiff[188:], "linked!\x00")
+	changed, got, err := strip(t, jpegWith(t, tiff))
+	if !changed || err != nil || !bytes.Contains(got, []byte("linked!\x00")) {
+		t.Fatalf("Strip: %v %v", changed, err)
+	}
+	refused(t, "linked IFD value on the GPS value", jpegWith(t, linkedTIFF(224)))
+	for name, link := range map[string]uint32{
+		"SubIFD links to itself":      120,
+		"SubIFD links to IFD0":        8,
+		"SubIFD links to the GPS IFD": 150,
+		"SubIFD link out of range":    0xFFFFFFF0,
+	} {
+		tiff := richTIFF()
+		binary.LittleEndian.PutUint32(tiff[134:], link)
+		refused(t, name, jpegWith(t, tiff))
+	}
+	cyclic := linkedTIFF(188)
+	binary.LittleEndian.PutUint32(cyclic[170+2+12:], 120) // the linked IFD links back
+	refused(t, "linked IFD links back to the SubIFD", jpegWith(t, cyclic))
+}

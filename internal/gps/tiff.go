@@ -174,7 +174,9 @@ func stripTIFF(t []byte) (bool, error) {
 		subs = append(subs, more...)
 		off = uint64(w.bo.Uint32(t[off+2+12*n:]))
 	}
-	for len(subs) > 0 { // bounded by maxIFDs: each IFD is walked once
+	// Exif, Interop and SubIFDs, and the IFDs linked from them; bounded by maxIFDs, and an IFD
+	// reached twice (a cycle or aliasing) is an error.
+	for len(subs) > 0 {
 		off := subs[0]
 		subs = subs[1:]
 		n, err := w.ifd(off, false)
@@ -189,6 +191,9 @@ func stripTIFF(t []byte) (bool, error) {
 			return false, err
 		}
 		subs = append(subs, more...)
+		if next := uint64(w.bo.Uint32(t[off+2+12*n:])); next != 0 { // its own chain
+			subs = append(subs, next)
+		}
 	}
 	if gpsEntry == 0 {
 		return false, nil
