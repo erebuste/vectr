@@ -57,6 +57,7 @@ type server struct {
 	accountThrottle  *Throttle // sign-in, keyed by username only: softer (10 free, 5 min cap)
 	unlockThrottle   *Throttle // password-protected files
 	registerThrottle *Throttle // invite codes, keyed by client IP
+	passwordThrottle *Throttle // current password on password change, keyed by user ID
 	uploadLimiter    *windowLimiter
 	guessLimiter     *windowLimiter
 	loginLimiter     *windowLimiter // failed sign-ins per client IP, any username
@@ -93,6 +94,7 @@ func New(d Deps) http.Handler {
 		d.FreeBytes = freeBytes
 	}
 	s := &server{Deps: d, throttle: NewThrottle(d.Now), unlockThrottle: NewThrottle(d.Now), registerThrottle: NewThrottle(d.Now)}
+	s.passwordThrottle = NewThrottle(d.Now)
 	s.accountThrottle = NewThrottle(d.Now)
 	s.accountThrottle.free, s.accountThrottle.max = 10, 5*time.Minute
 	if s.Jobs != nil {

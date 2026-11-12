@@ -411,3 +411,20 @@ func TestLoginThrottlePerAccountAcrossIPs(t *testing.T) {
 		t.Fatalf("owner after the lock: %d", res.StatusCode)
 	}
 }
+
+func TestChangePasswordThrottled(t *testing.T) {
+	env := testutil.New(t)
+	c := env.Login(t, "admin", "admin-password")
+	for i := 0; i < 5; i++ {
+		if res := postJSON(t, c, env.URL+"/api/me/password", `{"current":"wrong-wrong","new":"brand-new-pass"}`); res.StatusCode != 400 {
+			t.Fatalf("attempt %d: %d", i, res.StatusCode)
+		}
+	}
+	if res := postJSON(t, c, env.URL+"/api/me/password", `{"current":"admin-password","new":"brand-new-pass"}`); res.StatusCode != 429 {
+		t.Fatalf("after five wrong: %d, want 429", res.StatusCode)
+	}
+	env.Clock.Advance(61 * time.Second)
+	if res := postJSON(t, c, env.URL+"/api/me/password", `{"current":"admin-password","new":"brand-new-pass"}`); res.StatusCode != 204 {
+		t.Fatalf("after the lock: %d", res.StatusCode)
+	}
+}

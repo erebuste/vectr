@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"regexp"
 	"runtime"
+	"strconv"
 	"strings"
 	"time"
 
@@ -396,13 +397,23 @@ func (s *server) changePassword(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	u := userFrom(r)
+	// A stolen session must not become an unlimited password oracle.
+	key := strconv.FormatInt(u.ID, 10)
+	wait, ok := s.passwordThrottle.Begin(key)
+	if !ok {
+		tooMany(w, wait)
+		return
+	}
 	release, ok := s.hashSlot(r)
 	if !ok {
+		s.passwordThrottle.Cancel(key)
 		writeError(w, http.StatusTooManyRequests, hashBusy)
 		return
 	}
 	defer release()
-	if !CheckPassword(in.Current, u.PasswordHash) {
+	right := CheckPassword(in.Current, u.PasswordHash)
+	s.passwordThrottle.Done(key, right)
+	if !right {
 		writeError(w, http.StatusBadRequest, "Current password is wrong.")
 		return
 	}

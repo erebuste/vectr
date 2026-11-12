@@ -94,7 +94,7 @@ Date names use the server's time zone, UTC unless you set `TZ` on the `vectr` se
 
 ## Uploaders
 
-Each uploader has a name, a token, and its own settings: name format, convert, max views, domain, keep original name, expiry, and password. Default on any of those falls back to the user's App uploads defaults (and then to the server). The token is shown once, with Copy and Download ShareX config. The list shows when each uploader was last used. Rename, edit, and delete are on the same page. Editing an uploader changes it immediately; no need to re-import into ShareX.
+Each uploader has a name, a token, and its own settings: name format, convert, max views, domain, keep original name, expiry, and password. Default on any of those falls back to the user's App uploads defaults (and then to the server). The token is shown once, with Copy and Download ShareX config. The list shows when each uploader was last used. Rename, edit, and delete are on the same page. Editing an uploader changes it immediately; no need to re-import into ShareX. An admin password reset signs the user out everywhere and deletes their uploaders, so leaked tokens stop working; they create new ones. Changing your own password signs out your other sessions but keeps your uploaders (delete one to revoke its token). Wrong current passwords on a password change are throttled like sign-in.
 
 ## Domains
 

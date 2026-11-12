@@ -103,8 +103,9 @@ func lockAdmins(ctx context.Context, tx pgx.Tx) (int, error) {
 	return count, err
 }
 
-// UpdateUser atomically changes role/password and revokes all sessions on a password reset.
-// A nil field leaves its value unchanged; passwordHash must already be hashed.
+// UpdateUser atomically changes role/password. A password reset revokes all sessions and deletes
+// the user's uploaders (their tokens could be what leaked). A nil field leaves its value
+// unchanged; passwordHash must already be hashed.
 func (s *Store) UpdateUser(ctx context.Context, id int64, role, passwordHash *string) error {
 	if role != nil && *role != "admin" && *role != "user" {
 		return errors.New("invalid role")
@@ -132,6 +133,9 @@ func (s *Store) UpdateUser(ctx context.Context, id int64, role, passwordHash *st
 	}
 	if passwordHash != nil {
 		if err := changePassword(ctx, tx, id, *passwordHash, ""); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, "DELETE FROM uploaders WHERE user_id = $1", id); err != nil {
 			return err
 		}
 	}

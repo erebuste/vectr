@@ -678,3 +678,24 @@ func TestAdminDeleteUserLogsDiskFailureAndContinues(t *testing.T) {
 	}
 	adminRequest(t, e.Client, "GET", e.URL+"/i/"+name, "", 404)
 }
+
+// An admin password reset (a lost or stolen account) also revokes the user's upload tokens;
+// a role change alone does not.
+func TestAdminPasswordResetRevokesUploadTokens(t *testing.T) {
+	e := testutil.New(t)
+	token := e.NewUser(t, "plain")
+	u, err := e.Store.UserByName(context.Background(), "plain")
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := e.Login(t, "admin", "admin-password")
+	endpoint := fmt.Sprintf("%s/api/admin/users/%d", e.URL, u.ID)
+	adminRequest(t, a, "PATCH", endpoint, `{"role":"user"}`, 204)
+	if status, _ := e.Upload(t, token, "a.txt", []byte("a"), nil); status != 200 {
+		t.Fatalf("after role change: upload status %d", status)
+	}
+	adminRequest(t, a, "PATCH", endpoint, `{"password":"replacement-password"}`, 204)
+	if status, _ := e.Upload(t, token, "b.txt", []byte("b"), nil); status != 401 {
+		t.Fatalf("after password reset: upload status %d, want 401", status)
+	}
+}
