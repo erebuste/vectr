@@ -10,6 +10,8 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/tagged/vectr/internal/storage"
@@ -19,8 +21,9 @@ import (
 const uploadMaxAge = 24 * time.Hour
 
 // Sweep deletes dead files (disk first, then the row, so a failure leaves a row the next sweep
-// retries rather than an orphaned file), split uploads older than 24 hours, and temp leftovers
-// (sweepTemp). One item failing does not stop the others; removed counts everything gone.
+// retries rather than an orphaned file), split uploads older than 24 hours, finished exports
+// older than 7 days, and temp leftovers (sweepTemp). One item failing does not stop the others;
+// removed counts everything gone.
 func Sweep(ctx context.Context, st *store.Store, sg *storage.Storage, now time.Time) (removed int, err error) {
 	var errs []error
 	files, err := st.DeadFiles(ctx, now)
@@ -49,6 +52,27 @@ func Sweep(ctx context.Context, st *store.Store, sg *storage.Storage, now time.T
 		}
 		if err := st.DeleteUpload(ctx, id); err != nil {
 			errs = append(errs, fmt.Errorf("delete upload %s: %w", id, err))
+			continue
+		}
+		removed++
+	}
+	exports, err := st.ExpiredExports(ctx, now.Add(-7*24*time.Hour))
+	if err != nil {
+		return removed, errors.Join(append(errs, err)...)
+	}
+	for _, j := range exports {
+		var diskErr error
+		for _, path := range []string{sg.ExportPath(j.ID), sg.ExportPartialPath(j.ID)} {
+			if e := os.Remove(path); e != nil && !errors.Is(e, os.ErrNotExist) {
+				diskErr = errors.Join(diskErr, e)
+			}
+		}
+		if diskErr != nil {
+			errs = append(errs, diskErr)
+			continue
+		}
+		if err := st.DeleteFinishedJob(ctx, j.ID); err != nil {
+			errs = append(errs, fmt.Errorf("delete export %d: %w", j.ID, err))
 			continue
 		}
 		removed++
@@ -106,15 +130,17 @@ func sweepTemp(ctx context.Context, st *store.Store, sg *storage.Storage, now ti
 // SweepOrphans removes files/ entries (with their thumbnail and preview) that have no row and
 // were last written over 24 hours ago, such as bytes a failed delete left behind. The age check
 // spares bytes still on their way in: finalize inserts the row before the rename, but Zipline
-// import places the bytes first.
+// import places the bytes first. Export artifacts whose job row was cascaded away
+// with a deleted user are also removed after 7 days.
 // ponytail: reads the whole files/ folder; run it rarely (Run does daily).
 func SweepOrphans(ctx context.Context, st *store.Store, sg *storage.Storage, now time.Time) (removed int, err error) {
+	removed, err = sweepOrphanExports(ctx, st, sg, now)
+	errs := []error{err}
 	dir, err := os.Open(filepath.Join(sg.Dir, "files"))
 	if err != nil {
-		return 0, err
+		return removed, errors.Join(append(errs, err)...)
 	}
 	defer dir.Close()
-	var errs []error
 	for {
 		entries, rerr := dir.ReadDir(1000)
 		names := make([]string, 0, len(entries))
@@ -143,6 +169,59 @@ func SweepOrphans(ctx context.Context, st *store.Store, sg *storage.Storage, now
 		}
 		if rerr != nil {
 			return removed, errors.Join(append(errs, rerr)...)
+		}
+	}
+}
+
+func sweepOrphanExports(ctx context.Context, st *store.Store, sg *storage.Storage, now time.Time) (removed int, err error) {
+	dir, err := os.Open(sg.ExportDir())
+	if errors.Is(err, os.ErrNotExist) {
+		return 0, nil
+	}
+	if err != nil {
+		return 0, err
+	}
+	defer dir.Close()
+	var errs []error
+	for {
+		if err := ctx.Err(); err != nil {
+			return removed, errors.Join(append(errs, err)...)
+		}
+		entries, readErr := dir.ReadDir(1000)
+		for _, entry := range entries {
+			if !entry.Type().IsRegular() {
+				continue
+			}
+			name := strings.TrimSuffix(entry.Name(), ".building")
+			id, err := strconv.ParseInt(strings.TrimSuffix(name, ".zip"), 10, 64)
+			if err != nil || id <= 0 || name != strconv.FormatInt(id, 10)+".zip" {
+				continue
+			}
+			info, err := entry.Info()
+			if err != nil {
+				errs = append(errs, err)
+				continue
+			}
+			if now.Sub(info.ModTime()) <= 7*24*time.Hour {
+				continue
+			}
+			if _, err := st.JobByID(ctx, id); !errors.Is(err, store.ErrNotFound) {
+				if err != nil {
+					return removed, errors.Join(append(errs, err)...)
+				}
+				continue
+			}
+			if err := os.Remove(filepath.Join(sg.ExportDir(), entry.Name())); err != nil && !errors.Is(err, os.ErrNotExist) {
+				errs = append(errs, err)
+				continue
+			}
+			removed++
+		}
+		if errors.Is(readErr, io.EOF) {
+			return removed, errors.Join(errs...)
+		}
+		if readErr != nil {
+			return removed, errors.Join(append(errs, readErr)...)
 		}
 	}
 }

@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"mime"
 	"net/http"
 	"os"
 	"reflect"
@@ -96,8 +97,8 @@ func TestExportContainsOwnFilesOnly(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := []map[string]any{
-		{"name": "first.txt", "originalName": "original first.txt", "mime": "text/plain", "size": float64(5), "createdAt": "2026-10-04T22:02:04Z", "application": "ShareX"},
-		{"name": "second.txt", "originalName": "original second.txt", "mime": "text/plain", "size": float64(6), "createdAt": "2026-10-04T22:02:04Z", "application": nil},
+		{"name": "first.txt", "originalName": "original first.txt", "mime": "text/plain", "size": float64(5), "createdAt": "2026-10-04T22:02:04Z", "application": "ShareX", "expiresAt": nil, "maxViews": nil, "views": float64(0), "passwordHash": nil, "keepName": false},
+		{"name": "second.txt", "originalName": "original second.txt", "mime": "text/plain", "size": float64(6), "createdAt": "2026-10-04T22:02:04Z", "application": nil, "expiresAt": nil, "maxViews": nil, "views": float64(0), "passwordHash": nil, "keepName": false},
 	}
 	if !reflect.DeepEqual(metadata, want) {
 		t.Fatalf("metadata %v, want %v", metadata, want)
@@ -160,8 +161,9 @@ func TestExportFilename(t *testing.T) {
 	e := testutil.New(t, func(d *httpapi.Deps) { d.Now = func() time.Time { return now } })
 	e.NewUser(t, "Alice_1-test")
 	r := getAs(t, e.Login(t, "Alice_1-test", "Alice_1-test-password"), e.URL+"/api/export", http.StatusOK)
-	if got := r.Header.Get("Content-Disposition"); got != `attachment; filename="vectr-export-Alice_1-test-2026-11-11.zip"` {
-		t.Fatalf("Content-Disposition = %q", got)
+	disposition, params, err := mime.ParseMediaType(r.Header.Get("Content-Disposition"))
+	if err != nil || disposition != "attachment" || params["filename"] != "vectr-export-Alice_1-test-2026-11-11.zip" {
+		t.Fatalf("Content-Disposition = %q (%v)", r.Header.Get("Content-Disposition"), err)
 	}
 	if _, err := io.Copy(io.Discard, r.Body); err != nil {
 		t.Fatal(err)

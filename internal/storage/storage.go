@@ -1,5 +1,6 @@
 // Package storage owns the data folder layout:
-// files/<name>, thumbs/<name>.jpg, previews/<name>.mp4, tmp/, tmp/uploads/<upload id>/<index>.
+// files/<name>, thumbs/<name>.jpg, previews/<name>.mp4, tmp/, tmp/uploads/<upload id>/<index>,
+// and exports/<job id>.zip (with .building while being written, outside the temp folder).
 package storage
 
 import (
@@ -9,6 +10,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"strconv"
 )
 
 type Storage struct {
@@ -98,5 +100,10 @@ func (s *Storage) Remove(name string) error {
 	return errors.Join(errs...)
 }
 
-func (s *Storage) TmpDir() string             { return filepath.Join(s.Dir, "tmp") }
-func (s *Storage) UploadDir(id string) string { return filepath.Join(s.Dir, "tmp", "uploads", id) }
+func (s *Storage) TmpDir() string    { return filepath.Join(s.Dir, "tmp") }
+func (s *Storage) ExportDir() string { return filepath.Join(s.Dir, "exports") }
+func (s *Storage) ExportPath(id int64) string {
+	return filepath.Join(s.ExportDir(), strconv.FormatInt(id, 10)+".zip")
+}
+func (s *Storage) ExportPartialPath(id int64) string { return s.ExportPath(id) + ".building" }
+func (s *Storage) UploadDir(id string) string        { return filepath.Join(s.Dir, "tmp", "uploads", id) }

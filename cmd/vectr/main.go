@@ -18,6 +18,7 @@ import (
 	"github.com/tagged/vectr/internal/db"
 	"github.com/tagged/vectr/internal/httpapi"
 	"github.com/tagged/vectr/internal/janitor"
+	"github.com/tagged/vectr/internal/jobs"
 	"github.com/tagged/vectr/internal/storage"
 	"github.com/tagged/vectr/internal/store"
 	"github.com/tagged/vectr/internal/thumb"
@@ -72,6 +73,10 @@ func serve() error {
 	if err := ensureAdmin(ctx, users); err != nil {
 		return err
 	}
+	jobRunner, err := jobs.New(ctx, users, time.Now)
+	if err != nil {
+		return err
+	}
 	pending, err := users.PendingThumbs(ctx)
 	if err != nil {
 		return fmt.Errorf("read pending thumbnails: %w", err)
@@ -92,9 +97,12 @@ func serve() error {
 		return err
 	}
 	srv := &http.Server{
-		Handler:           httpapi.New(httpapi.Deps{Store: users, Storage: st, Config: cfg, Thumbs: queue, Panel: panel}),
+		Handler:           httpapi.New(httpapi.Deps{Store: users, Storage: st, Config: cfg, Thumbs: queue, Panel: panel, Jobs: jobRunner}),
 		ReadHeaderTimeout: 30 * time.Second,
 	}
+	jobsDone := make(chan struct{})
+	go func() { defer close(jobsDone); jobRunner.Run(ctx) }()
+	defer func() { cancel(); <-jobsDone }()
 	go janitor.Run(ctx, users, st, time.Minute)
 	fmt.Fprintln(os.Stderr, "vectr: listening on", ln.Addr())
 	return srv.Serve(ln)

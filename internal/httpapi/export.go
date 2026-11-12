@@ -2,6 +2,7 @@ package httpapi
 
 import (
 	"archive/zip"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -14,31 +15,50 @@ import (
 )
 
 type exportFile struct {
-	Name         string  `json:"name"`
-	OriginalName string  `json:"originalName"`
-	Mime         string  `json:"mime"`
-	Size         int64   `json:"size"`
-	CreatedAt    string  `json:"createdAt"`
-	Application  *string `json:"application"`
-	Missing      bool    `json:"missing,omitempty"`
-	Skipped      string  `json:"skipped,omitempty"`
+	Name         string     `json:"name"`
+	OriginalName string     `json:"originalName"`
+	Mime         string     `json:"mime"`
+	Size         int64      `json:"size"`
+	CreatedAt    string     `json:"createdAt"`
+	Application  *string    `json:"application"`
+	ExpiresAt    *time.Time `json:"expiresAt"`
+	MaxViews     *int       `json:"maxViews"`
+	Views        int        `json:"views"`
+	PasswordHash *string    `json:"passwordHash"`
+	KeepName     bool       `json:"keepName"`
+	Missing      bool       `json:"missing,omitempty"`
+	Skipped      string     `json:"skipped,omitempty"`
 }
 
 func (s *server) export(w http.ResponseWriter, r *http.Request) {
 	u := userFrom(r)
 	w.Header().Set("Content-Type", "application/zip")
 	w.Header().Set("Cache-Control", "no-store")
-	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="vectr-export-%s-%s.zip"`, u.Username, s.Now().UTC().Format("2006-01-02")))
+	w.Header().Set("Content-Disposition", contentDisposition("attachment", exportName(u.Username, s.Now())))
 	w.WriteHeader(http.StatusOK)
 
-	zw := zip.NewWriter(w)
+	if err := s.writeExport(r.Context(), w, u.ID); err != nil {
+		s.Logger.Printf("export user %d: %v", u.ID, err)
+		// Do not finalize a partial archive; abort so clients detect the failure.
+		panic(http.ErrAbortHandler)
+	}
+}
+
+func exportName(username string, at time.Time) string {
+	return fmt.Sprintf("vectr-export-%s-%s.zip", username, at.UTC().Format("2006-01-02"))
+}
+
+// writeExport is shared by the legacy streaming route and background jobs.
+func (s *server) writeExport(ctx context.Context, w io.Writer, userID int64) error {
+	zw := zip.NewWriter(contextWriter{ctx, w})
 	metadata := []exportFile{}
-	err := s.Store.WalkUserFiles(r.Context(), u.ID, func(f store.File) error {
-		if err := r.Context().Err(); err != nil {
+	err := s.Store.WalkUserFiles(ctx, userID, func(f store.File) error {
+		if err := ctx.Err(); err != nil {
 			return err
 		}
 		entry := exportFile{Name: f.Name, OriginalName: f.OriginalName, Mime: f.Mime,
-			Size: f.Size, CreatedAt: f.CreatedAt.UTC().Format(time.RFC3339), Application: f.Application}
+			Size: f.Size, CreatedAt: f.CreatedAt.UTC().Format(time.RFC3339), Application: f.Application,
+			ExpiresAt: f.ExpiresAt, MaxViews: f.MaxViews, Views: f.Views, PasswordHash: f.PasswordHash, KeepName: f.KeepName}
 		// Stored names are also untrusted: never read outside files/ or emit archive paths
 		// with separators or traversal. ':' is legal in a ZIP entry (Zipline import keeps it).
 		if f.Name == "" || f.Name == "." || f.Name == ".." || strings.ContainsAny(f.Name, "/\\\x00") {
@@ -64,12 +84,19 @@ func (s *server) export(w http.ResponseWriter, r *http.Request) {
 	if err == nil {
 		err = zw.Close()
 	}
-	if err != nil {
-		s.Logger.Printf("export user %d: %v", u.ID, err)
-		// Do not close the ZIP on failure: that could finalize a partial archive.
-		// Abort the HTTP stream as well, so clients detect incomplete downloads.
-		panic(http.ErrAbortHandler)
+	return err
+}
+
+type contextWriter struct {
+	ctx context.Context
+	w   io.Writer
+}
+
+func (w contextWriter) Write(b []byte) (int, error) {
+	if err := w.ctx.Err(); err != nil {
+		return 0, err
 	}
+	return w.w.Write(b)
 }
 
 func (s *server) exportBytes(zw *zip.Writer, f store.File) (missing bool, err error) {

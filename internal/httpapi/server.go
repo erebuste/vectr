@@ -4,6 +4,7 @@ package httpapi
 import (
 	"context"
 	"encoding/json"
+	"io"
 	"io/fs"
 	"log"
 	"net/http"
@@ -15,22 +16,25 @@ import (
 
 	"github.com/tagged/vectr/internal/config"
 	"github.com/tagged/vectr/internal/convert"
+	"github.com/tagged/vectr/internal/jobs"
 	"github.com/tagged/vectr/internal/storage"
 	"github.com/tagged/vectr/internal/store"
 )
 
 // Deps is everything the handlers need. Later optional fields: nil means the default.
 type Deps struct {
-	Store     *store.Store
-	Storage   *storage.Storage
-	Config    config.Config
-	Now       func() time.Time
-	Logger    *log.Logger                         // nil: log.Default()
-	NewName   func() string                       // nil: RandomLength random characters from [A-Za-z0-9]
-	Rename    func(oldPath, newPath string) error // nil: os.Rename
-	RemoveAll func(path string) error             // nil: os.RemoveAll
-	Thumbs    interface{ Enqueue(int64) }         // nil: thumbnail generation disabled
-	Panel     fs.FS                               // nil, or an FS with no index.html: panel is not built in
+	Store        *store.Store
+	Storage      *storage.Storage
+	Config       config.Config
+	Now          func() time.Time
+	Logger       *log.Logger                         // nil: log.Default()
+	NewName      func() string                       // nil: RandomLength random characters from [A-Za-z0-9]
+	Rename       func(oldPath, newPath string) error // nil: os.Rename
+	RemoveAll    func(path string) error             // nil: os.RemoveAll
+	Thumbs       interface{ Enqueue(int64) }         // nil: thumbnail generation disabled
+	Panel        fs.FS                               // nil, or an FS with no index.html: panel is not built in
+	Jobs         *jobs.Runner                        // registered here; caller owns Run and shutdown
+	ExportWriter func(io.Writer) io.Writer           // nil: write directly to disk; seam for disk failures
 
 	// Convert writes src as target into a new file in dstDir. nil: convert.Image
 	Convert func(ctx context.Context, src, dstDir, target string) (string, error)
@@ -65,6 +69,9 @@ func New(d Deps) http.Handler {
 		d.Convert = convert.Image
 	}
 	s := &server{Deps: d, throttle: NewThrottle(d.Now), unlockThrottle: NewThrottle(d.Now), registerThrottle: NewThrottle(d.Now)}
+	if s.Jobs != nil {
+		s.Jobs.Register("export", s.buildExport)
+	}
 	s.uploadLimiter, s.guessLimiter = newWindowLimiter(d.Now), newWindowLimiter(d.Now)
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", s.healthz)
@@ -89,7 +96,11 @@ func New(d Deps) http.Handler {
 	mux.HandleFunc("GET /api/me/upload-defaults", s.requireUser(s.getUploadDefaults))
 	mux.HandleFunc("PUT /api/me/upload-defaults", s.requireUser(s.putUploadDefaults))
 	mux.HandleFunc("GET /api/stats", s.requireUser(s.stats))
-	mux.HandleFunc("GET /api/export", s.requireUser(s.export))
+	mux.HandleFunc("GET /api/export", s.requireUser(s.export)) // until Task 15 (ruling P2)
+	mux.HandleFunc("POST /api/exports", s.requireUser(s.createExport))
+	mux.HandleFunc("GET /api/exports", s.requireUser(s.listExports))
+	mux.HandleFunc("GET /api/exports/{id}/download", s.requireUser(s.downloadExport))
+	mux.HandleFunc("DELETE /api/exports/{id}", s.requireUser(s.deleteExport))
 	mux.HandleFunc("POST /api/me/password", s.requireUser(s.changePassword))
 	mux.HandleFunc("POST /api/me/token", s.requireUser(s.regenerateToken)) // until Task 15 (ruling P2)
 	mux.HandleFunc("GET /api/me/uploaders", s.requireUser(s.listUploaders))
