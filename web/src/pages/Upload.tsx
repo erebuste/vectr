@@ -3,11 +3,15 @@ import { useOutletContext } from "react-router"
 import { Alert, AlertDescription } from "@/components/ui/alert"
 import { Button } from "@/components/ui/button"
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
-import { Field, FieldError, FieldGroup, FieldLabel } from "@/components/ui/field"
+import { Field, FieldDescription, FieldError, FieldGroup, FieldLabel } from "@/components/ui/field"
 import { Input } from "@/components/ui/input"
-import { ApiError, type Session } from "@/lib/api"
+import { ApiError, api, type Session } from "@/lib/api"
 import { formatBytes } from "@/lib/format"
+import { errorText as settingsError } from "@/lib/settings"
 import { configureUpload, uploadFile, type UploadOptions } from "@/lib/upload"
+
+const selectClass =
+  "h-8 w-full rounded-lg border border-input bg-transparent px-2.5 text-sm outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 dark:bg-input/30"
 
 type RowState = "queued" | "uploading" | "done" | "error"
 
@@ -21,6 +25,12 @@ type Row = {
   state: RowState
 }
 
+type DefaultsWire = {
+  nameFormat?: string
+  convert?: string
+  keepName?: boolean
+}
+
 function errorText(err: unknown): string {
   if (err instanceof ApiError) return err.message
   if (err instanceof Error && err.name !== "AbortError") return err.message
@@ -32,9 +42,14 @@ export function Upload() {
   const inputRef = useRef<HTMLInputElement>(null)
   const abortRef = useRef<AbortController | null>(null)
   const tailRef = useRef<Promise<void>>(Promise.resolve())
+  const [nameFormat, setNameFormat] = useState("")
+  const [convert, setConvert] = useState("")
+  const [keepName, setKeepName] = useState("")
+  const [domain, setDomain] = useState(session.domain)
   const [expires, setExpires] = useState("")
   const [maxViews, setMaxViews] = useState("")
   const [password, setPassword] = useState("")
+  const [optionsReady, setOptionsReady] = useState(false)
   const [formError, setFormError] = useState("")
   const [copyError, setCopyError] = useState("")
   const [over, setOver] = useState(false)
@@ -46,12 +61,33 @@ export function Upload() {
     return () => controller.abort()
   }, [])
 
+  useEffect(() => {
+    let gone = false
+    api<{ manual?: DefaultsWire }>("GET", "/api/me/upload-defaults")
+      .then((prefs) => {
+        if (gone) return
+        const manual = prefs.manual
+        setNameFormat(manual?.nameFormat ?? "")
+        setConvert(manual?.convert ?? "")
+        setKeepName(manual?.keepName === true ? "on" : manual?.keepName === false ? "off" : "")
+      })
+      .catch((err: unknown) => {
+        if (!gone) setFormError(settingsError(err))
+      })
+      .finally(() => {
+        if (!gone) setOptionsReady(true)
+      })
+    return () => {
+      gone = true
+    }
+  }, [])
+
   function patch(key: string, next: Partial<Row>) {
     setRows((current) => current.map((row) => (row.key === key ? { ...row, ...next } : row)))
   }
 
   function enqueue(list: File[]) {
-    if (list.length === 0) return
+    if (!optionsReady || list.length === 0) return
     const views = maxViews.trim()
     let parsedViews: number | undefined
     if (views !== "") {
@@ -62,7 +98,12 @@ export function Upload() {
       parsedViews = Number(views)
     }
     setFormError("")
-    const opts: UploadOptions = {}
+    const opts: UploadOptions = {
+      nameFormat: nameFormat || undefined,
+      convert: convert || undefined,
+      keepName: keepName === "" ? undefined : keepName === "on",
+      domain: domain || undefined,
+    }
     if (expires.trim() !== "") opts.expires = expires.trim()
     if (parsedViews !== undefined) opts.maxViews = parsedViews
     if (password !== "") opts.password = password
@@ -129,16 +170,81 @@ export function Upload() {
       <Card>
         <CardHeader>
           <CardTitle>Upload</CardTitle>
-          <CardDescription>Drop files or choose them. Options apply to the files you add next.</CardDescription>
+          <CardDescription>
+            Drop files or choose them. Options apply to the files you add next. Default uses your Manual uploads settings.
+          </CardDescription>
         </CardHeader>
         <CardContent className="flex flex-col gap-5">
           <FieldGroup>
+            <Field>
+              <FieldLabel htmlFor="batch-name-format">Name format</FieldLabel>
+              <select
+                id="batch-name-format"
+                className={selectClass}
+                value={nameFormat}
+                onChange={(event) => setNameFormat(event.target.value)}
+              >
+                <option value="">Default</option>
+                <option value="random">Random</option>
+                <option value="date">Date</option>
+                <option value="filename">Use file name</option>
+                <option value="gfycat">Gfycat</option>
+              </select>
+            </Field>
+            <Field>
+              <FieldLabel htmlFor="batch-convert">Convert</FieldLabel>
+              <select
+                id="batch-convert"
+                className={selectClass}
+                value={convert}
+                onChange={(event) => setConvert(event.target.value)}
+              >
+                <option value="">Default</option>
+                <option value="off">Off</option>
+                <option value="png">PNG</option>
+                <option value="jpg">JPG</option>
+                <option value="webp">WebP</option>
+              </select>
+            </Field>
+            <Field>
+              <FieldLabel htmlFor="batch-keep-name">Keep original name</FieldLabel>
+              <select
+                id="batch-keep-name"
+                className={selectClass}
+                value={keepName}
+                onChange={(event) => setKeepName(event.target.value)}
+              >
+                <option value="">Default</option>
+                <option value="on">On</option>
+                <option value="off">Off</option>
+              </select>
+            </Field>
+            <Field>
+              <FieldLabel htmlFor="batch-domain">Domain</FieldLabel>
+              <select
+                id="batch-domain"
+                className={selectClass}
+                value={domain}
+                onChange={(event) => setDomain(event.target.value)}
+              >
+                <option value="">Default</option>
+                {(session.domains.some((item) => item.origin === domain) || domain === ""
+                  ? session.domains
+                  : [{ origin: domain, isPrimary: false, createdAt: "" }, ...session.domains]
+                ).map((item) => (
+                  <option key={item.origin} value={item.origin}>
+                    {item.origin}
+                  </option>
+                ))}
+              </select>
+              <FieldDescription>Default uses your saved domain.</FieldDescription>
+            </Field>
             <Field data-invalid={formError !== "" || undefined}>
               <FieldLabel htmlFor="expires">Expiry</FieldLabel>
               <Input
                 id="expires"
                 value={expires}
-                placeholder="24h or 7d"
+                placeholder="24h, 7d, or never"
                 onChange={(event) => setExpires(event.target.value)}
               />
             </Field>
@@ -172,13 +278,13 @@ export function Upload() {
             className={`flex flex-col items-center gap-3 rounded-xl border border-dashed p-8 text-center ${over ? "bg-muted" : ""}`}
             onDragOver={(event) => {
               event.preventDefault()
-              setOver(true)
+              if (optionsReady) setOver(true)
             }}
             onDragLeave={() => setOver(false)}
             onDrop={onDrop}
           >
-            <p>Drop files here</p>
-            <Button type="button" variant="outline" onClick={() => inputRef.current?.click()}>
+            <p>{optionsReady ? "Drop files here" : "Loading your upload defaults…"}</p>
+            <Button type="button" variant="outline" disabled={!optionsReady} onClick={() => inputRef.current?.click()}>
               Choose files
             </Button>
             <input ref={inputRef} className="hidden" type="file" multiple onChange={onPick} />

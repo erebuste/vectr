@@ -1,48 +1,166 @@
-import { useState, type FormEvent } from "react"
+import { useEffect, useState, type FormEvent } from "react"
+import { useOutletContext } from "react-router"
 import { Alert, AlertDescription } from "@/components/ui/alert"
-import {
-  AlertDialog,
-  AlertDialogAction,
-  AlertDialogCancel,
-  AlertDialogContent,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
-  AlertDialogTitle,
-} from "@/components/ui/alert-dialog"
 import { Button } from "@/components/ui/button"
 import { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle } from "@/components/ui/card"
-import { Field, FieldError, FieldGroup, FieldLabel } from "@/components/ui/field"
+import { Field, FieldDescription, FieldGroup, FieldLabel } from "@/components/ui/field"
 import { Input } from "@/components/ui/input"
-import { ApiError, api } from "@/lib/api"
-import { buildSxcu } from "@/lib/sxcu"
+import { Skeleton } from "@/components/ui/skeleton"
+import { api, type Session } from "@/lib/api"
+import { errorText } from "@/lib/settings"
 
-function errorText(err: unknown): string {
-  if (err instanceof ApiError) return err.message
-  if (err instanceof Error) return err.message
-  return "Something went wrong."
+const selectClass =
+  "h-8 w-full rounded-lg border border-input bg-transparent px-2.5 text-sm outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 dark:bg-input/30"
+
+type Group = {
+  nameFormat: string
+  convert: string
+  keepName: string
 }
 
-function downloadSxcu(token: string) {
-  const blob = new Blob([buildSxcu(window.location.origin, token)], { type: "application/json" })
-  const url = URL.createObjectURL(blob)
-  const link = document.createElement("a")
-  link.href = url
-  link.download = "vectr.sxcu"
-  link.click()
-  URL.revokeObjectURL(url)
+type DefaultsWire = {
+  nameFormat?: string
+  convert?: string
+  keepName?: boolean
+}
+
+const emptyGroup: Group = { nameFormat: "", convert: "", keepName: "" }
+
+function groupFrom(value: DefaultsWire | undefined): Group {
+  return {
+    nameFormat: value?.nameFormat ?? "",
+    convert: value?.convert ?? "",
+    keepName: value?.keepName === true ? "on" : value?.keepName === false ? "off" : "",
+  }
+}
+
+function groupBody(group: Group): DefaultsWire {
+  const body: DefaultsWire = {}
+  if (group.nameFormat) body.nameFormat = group.nameFormat
+  if (group.convert) body.convert = group.convert
+  if (group.keepName === "on") body.keepName = true
+  if (group.keepName === "off") body.keepName = false
+  return body
+}
+
+function formatOptions() {
+  return (
+    <>
+      <option value="">Server default</option>
+      <option value="random">Random</option>
+      <option value="date">Date</option>
+      <option value="filename">Use file name</option>
+      <option value="gfycat">Gfycat</option>
+    </>
+  )
+}
+
+function convertOptions() {
+  return (
+    <>
+      <option value="">Server default</option>
+      <option value="off">Off</option>
+      <option value="png">PNG</option>
+      <option value="jpg">JPG</option>
+      <option value="webp">WebP</option>
+    </>
+  )
+}
+
+function keepOptions() {
+  return (
+    <>
+      <option value="">Server default</option>
+      <option value="on">On</option>
+      <option value="off">Off</option>
+    </>
+  )
+}
+
+function GroupFields({
+  prefix,
+  group,
+  onChange,
+}: {
+  prefix: string
+  group: Group
+  onChange: (next: Group) => void
+}) {
+  return (
+    <>
+      <Field>
+        <FieldLabel htmlFor={`${prefix}-name-format`}>Name format</FieldLabel>
+        <select
+          id={`${prefix}-name-format`}
+          className={selectClass}
+          value={group.nameFormat}
+          onChange={(event) => onChange({ ...group, nameFormat: event.target.value })}
+        >
+          {formatOptions()}
+        </select>
+      </Field>
+      <Field>
+        <FieldLabel htmlFor={`${prefix}-convert`}>Convert</FieldLabel>
+        <select
+          id={`${prefix}-convert`}
+          className={selectClass}
+          value={group.convert}
+          onChange={(event) => onChange({ ...group, convert: event.target.value })}
+        >
+          {convertOptions()}
+        </select>
+      </Field>
+      <Field>
+        <FieldLabel htmlFor={`${prefix}-keep-name`}>Keep original name</FieldLabel>
+        <select
+          id={`${prefix}-keep-name`}
+          className={selectClass}
+          value={group.keepName}
+          onChange={(event) => onChange({ ...group, keepName: event.target.value })}
+        >
+          {keepOptions()}
+        </select>
+        <FieldDescription>On, a download uses the name the file was uploaded with.</FieldDescription>
+      </Field>
+    </>
+  )
 }
 
 export function Settings() {
+  const session = useOutletContext<Session>()
   const [current, setCurrent] = useState("")
   const [next, setNext] = useState("")
   const [passwordError, setPasswordError] = useState("")
   const [passwordNote, setPasswordNote] = useState("")
   const [passwordPending, setPasswordPending] = useState(false)
-  const [confirmOpen, setConfirmOpen] = useState(false)
-  const [token, setToken] = useState("")
-  const [tokenError, setTokenError] = useState("")
-  const [tokenPending, setTokenPending] = useState(false)
+  const [app, setApp] = useState<Group>(emptyGroup)
+  const [manual, setManual] = useState<Group>(emptyGroup)
+  const [domain, setDomain] = useState(session.domain)
+  const [savedDomain, setSavedDomain] = useState(session.domain)
+  const [defaultsReady, setDefaultsReady] = useState(false)
+  const [defaultsError, setDefaultsError] = useState("")
+  const [saveError, setSaveError] = useState("")
+  const [saveNote, setSaveNote] = useState("")
+  const [savePending, setSavePending] = useState(false)
+
+  useEffect(() => {
+    let gone = false
+    api<{ app?: DefaultsWire; manual?: DefaultsWire }>("GET", "/api/me/upload-defaults")
+      .then((prefs) => {
+        if (gone) return
+        setApp(groupFrom(prefs.app))
+        setManual(groupFrom(prefs.manual))
+      })
+      .catch((err: unknown) => {
+        if (!gone) setDefaultsError(errorText(err))
+      })
+      .finally(() => {
+        if (!gone) setDefaultsReady(true)
+      })
+    return () => {
+      gone = true
+    }
+  }, [])
 
   async function onPassword(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
@@ -61,27 +179,27 @@ export function Settings() {
     }
   }
 
-  async function generateToken() {
-    setConfirmOpen(false)
-    setTokenError("")
-    setTokenPending(true)
+  async function onDefaults(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    setSaveError("")
+    setSaveNote("")
+    setSavePending(true)
     try {
-      const result = await api<{ token: string }>("POST", "/api/me/token")
-      setToken(result.token)
+      await api("PUT", "/api/me/upload-defaults", { app: groupBody(app), manual: groupBody(manual) })
+      if (domain !== savedDomain) {
+        await api("PUT", "/api/me/domain", { origin: domain === "" ? null : domain })
+        setSavedDomain(domain)
+      }
+      setSaveNote("Saved.")
     } catch (err) {
-      setTokenError(errorText(err))
+      setSaveError(errorText(err))
     } finally {
-      setTokenPending(false)
+      setSavePending(false)
     }
   }
 
-  async function copyToken() {
-    try {
-      await navigator.clipboard.writeText(token)
-    } catch {
-      setTokenError("Could not copy the token.")
-    }
-  }
+  const origins = session.domains.map((item) => item.origin)
+  if (session.domain !== "" && !origins.includes(session.domain)) origins.unshift(session.domain)
 
   return (
     <div className="mx-auto flex max-w-3xl flex-col gap-6">
@@ -115,11 +233,15 @@ export function Settings() {
                   minLength={8}
                   onChange={(event) => setNext(event.target.value)}
                 />
-                <FieldError>{passwordError}</FieldError>
               </Field>
             </FieldGroup>
           </CardContent>
           <CardFooter className="flex flex-col items-start gap-3">
+            {passwordError !== "" ? (
+              <Alert variant="destructive">
+                <AlertDescription>{passwordError}</AlertDescription>
+              </Alert>
+            ) : null}
             <Button type="submit" disabled={passwordPending}>
               Change password
             </Button>
@@ -129,61 +251,65 @@ export function Settings() {
       </Card>
       <Card>
         <CardHeader>
-          <CardTitle>Upload token</CardTitle>
-          <CardDescription>ShareX uses this token. It is shown once, and it is not saved in the browser.</CardDescription>
+          <CardTitle>Upload defaults</CardTitle>
+          <CardDescription>
+            App uploads are ShareX and other token uploads. Manual uploads are the Upload page. Server default uses the
+            admin's file settings. The domain is one choice for the whole account.
+          </CardDescription>
         </CardHeader>
-        <CardContent className="flex flex-col gap-4">
-          <Button type="button" disabled={tokenPending} onClick={() => setConfirmOpen(true)}>
-            Generate new token
-          </Button>
-          {token !== "" ? (
-            <div className="flex flex-col gap-3">
-              <Field>
-                <FieldLabel htmlFor="upload-token">Token</FieldLabel>
-                <Input id="upload-token" readOnly value={token} />
-              </Field>
-              <div className="flex flex-wrap gap-2">
-                <Button type="button" variant="outline" onClick={copyToken}>
-                  Copy
-                </Button>
-                <Button type="button" variant="outline" onClick={() => downloadSxcu(token)}>
-                  Download ShareX config
-                </Button>
-              </div>
-            </div>
-          ) : null}
-          {tokenError !== "" ? (
-            <Alert variant="destructive">
-              <AlertDescription>{tokenError}</AlertDescription>
-            </Alert>
-          ) : null}
-        </CardContent>
+        {!defaultsReady ? (
+          <CardContent>
+            <Skeleton className="h-64 w-full" />
+          </CardContent>
+        ) : (
+          <form onSubmit={onDefaults} className="contents">
+            <CardContent>
+              <FieldGroup>
+                {defaultsError !== "" ? (
+                  <Alert variant="destructive">
+                    <AlertDescription>{defaultsError}</AlertDescription>
+                  </Alert>
+                ) : null}
+                <Field>
+                  <FieldLabel htmlFor="default-domain">Default domain</FieldLabel>
+                  <select
+                    id="default-domain"
+                    className={selectClass}
+                    value={domain}
+                    onChange={(event) => setDomain(event.target.value)}
+                  >
+                    <option value="">Server default</option>
+                    {origins.map((origin) => (
+                      <option key={origin} value={origin}>
+                        {origin}
+                      </option>
+                    ))}
+                  </select>
+                  <FieldDescription>
+                    Links use this domain. It is saved only when you change this list. Server default follows the primary
+                    domain. App uploads and manual uploads share it.
+                  </FieldDescription>
+                </Field>
+                <p className="font-medium">App uploads</p>
+                <GroupFields prefix="app" group={app} onChange={setApp} />
+                <p className="font-medium">Manual uploads</p>
+                <GroupFields prefix="manual" group={manual} onChange={setManual} />
+              </FieldGroup>
+            </CardContent>
+            <CardFooter className="flex flex-col items-start gap-3">
+              {saveError !== "" ? (
+                <Alert variant="destructive">
+                  <AlertDescription>{saveError}</AlertDescription>
+                </Alert>
+              ) : null}
+              <Button type="submit" disabled={savePending || defaultsError !== ""}>
+                Save defaults
+              </Button>
+              {saveNote !== "" ? <p>{saveNote}</p> : null}
+            </CardFooter>
+          </form>
+        )}
       </Card>
-      <Card>
-        <CardHeader>
-          <CardTitle>Export</CardTitle>
-          <CardDescription>A zip of every file on this account.</CardDescription>
-        </CardHeader>
-        <CardFooter>
-          <Button nativeButton={false} render={<a href="/api/export" />}>
-            Download my files
-          </Button>
-        </CardFooter>
-      </Card>
-      <AlertDialog open={confirmOpen} onOpenChange={(open) => setConfirmOpen(open)}>
-        <AlertDialogContent>
-          <AlertDialogHeader>
-            <AlertDialogTitle>Generate new token?</AlertDialogTitle>
-            <AlertDialogDescription>
-              The current token stops working. ShareX will need the new config.
-            </AlertDialogDescription>
-          </AlertDialogHeader>
-          <AlertDialogFooter>
-            <AlertDialogCancel>Cancel</AlertDialogCancel>
-            <AlertDialogAction onClick={generateToken}>Generate new token</AlertDialogAction>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
     </div>
   )
 }

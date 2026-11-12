@@ -4,6 +4,11 @@ export type UploadOptions = {
   expires?: string
   maxViews?: number
   password?: string
+  nameFormat?: string
+  convert?: string
+  keepName?: boolean
+  domain?: string
+  purpose?: "import"
 }
 
 export type UploadResult = { url: string; name: string }
@@ -57,7 +62,9 @@ export async function uploadFile(
 ): Promise<UploadResult> {
   throwIfAborted(signal)
   onProgress(0, file.size)
-  if (file.size <= config.chunkBytes) {
+  // An import zip always uses the split upload, including a small one: the single
+  // POST is a file upload and does not accept X-Vectr-Purpose.
+  if (opts.purpose !== "import" && file.size <= config.chunkBytes) {
     const result = await uploadSmall(file, opts, signal)
     onProgress(file.size, file.size)
     return result
@@ -65,30 +72,40 @@ export async function uploadFile(
   return uploadLarge(file, opts, onProgress, signal)
 }
 
-function storageKey(file: File): string {
-  return `vectr-upload:${file.name}:${file.size}:${file.lastModified}`
+// uploadImport sends a Vectr export zip through the split upload. Complete answers 202 with the job.
+export async function uploadImport(
+  file: File,
+  onProgress: (sent: number, total: number) => void,
+  signal?: AbortSignal,
+): Promise<void> {
+  await uploadFile(file, { purpose: "import" }, onProgress, signal)
 }
 
-function storedId(file: File): string | null {
+function storageKey(file: File, purpose?: string): string {
+  const base = `vectr-upload:${file.name}:${file.size}:${file.lastModified}`
+  return purpose ? `${base}:${purpose}` : base
+}
+
+function storedId(file: File, purpose?: string): string | null {
   try {
-    const id = sessionStorage.getItem(storageKey(file))
+    const id = sessionStorage.getItem(storageKey(file, purpose))
     return id ? id : null
   } catch {
     return null
   }
 }
 
-function storeId(file: File, id: string): void {
+function storeId(file: File, id: string, purpose?: string): void {
   try {
-    sessionStorage.setItem(storageKey(file), id)
+    sessionStorage.setItem(storageKey(file, purpose), id)
   } catch {
     // Private mode can reject storage. The upload still runs.
   }
 }
 
-function clearId(file: File): void {
+function clearId(file: File, purpose?: string): void {
   try {
-    sessionStorage.removeItem(storageKey(file))
+    sessionStorage.removeItem(storageKey(file, purpose))
   } catch {
     // Ignore a storage failure. The server copy is already finished.
   }
@@ -100,23 +117,23 @@ async function uploadLarge(
   onProgress: (sent: number, total: number) => void,
   signal?: AbortSignal,
 ): Promise<UploadResult> {
-  let id = storedId(file)
+  let id = storedId(file, opts.purpose)
   let status: UploadStatus | null = null
   if (id) {
     try {
       status = await getStatus(id, signal)
     } catch (err) {
       if (!(err instanceof ApiError) || err.status !== 404) throw err
-      clearId(file)
+      clearId(file, opts.purpose)
       id = null
     }
-    if (status?.done) return finish(file, status.done, onProgress)
+    if (status?.done && opts.purpose !== "import") return finish(file, status.done, onProgress, opts.purpose)
   }
   if (!id) {
     id = await createUpload(file, opts, signal)
-    storeId(file, id)
+    storeId(file, id, opts.purpose)
     status = await getStatus(id, signal)
-    if (status.done) return finish(file, status.done, onProgress)
+    if (status.done && opts.purpose !== "import") return finish(file, status.done, onProgress, opts.purpose)
   }
   if (!id || !status) throw new ApiError(0, "Upload failed.")
 
@@ -132,19 +149,20 @@ async function uploadLarge(
       continue
     }
     const done = await putPiece(id, piece.index, file.slice(piece.start, piece.end), signal)
-    if (done) return finish(file, done, onProgress)
+    if (done) return finish(file, done, onProgress, opts.purpose)
     sent += length
     onProgress(sent, file.size)
   }
-  return finish(file, await completeUpload(id, signal), onProgress)
+  return finish(file, await completeUpload(id, opts, signal), onProgress, opts.purpose)
 }
 
 function finish(
   file: File,
   result: UploadResult,
   onProgress: (sent: number, total: number) => void,
+  purpose?: string,
 ): UploadResult {
-  clearId(file)
+  clearId(file, purpose)
   onProgress(file.size, file.size)
   return result
 }
@@ -207,8 +225,13 @@ async function finishedUpload(id: string, message: string, signal?: AbortSignal)
   throw new ApiError(409, message)
 }
 
-async function completeUpload(id: string, signal?: AbortSignal): Promise<UploadResult> {
+async function completeUpload(id: string, opts: UploadOptions, signal?: AbortSignal): Promise<UploadResult> {
   const response = await withRetries("POST", `${uploadPath(id)}/complete`, { signal })
+  if (opts.purpose === "import") {
+    const payload = await readJson(response)
+    if (!response.ok) throw new ApiError(response.status, messageFrom(payload, fallback(response)))
+    return { url: "", name: "" }
+  }
   return readDone(response)
 }
 
@@ -225,7 +248,8 @@ async function withRetries(
       if (response.ok) return response
       const payload = await readJson(response)
       const error = new ApiError(response.status, messageFrom(payload, fallback(response)))
-      if (response.status < 500) throw error
+      // 507 is "not enough disk" for an import. Retrying it does not help.
+      if (response.status < 500 || response.status === 507) throw error
       lastError = error
     } catch (err) {
       if (isAbort(err) || (err instanceof ApiError && err.status > 0 && err.status < 500)) throw err
@@ -247,6 +271,12 @@ function optionHeaders(opts: UploadOptions): Record<string, string> {
   if (opts.expires) headers["X-Vectr-Expires"] = opts.expires
   if (typeof opts.maxViews === "number") headers["X-Vectr-Max-Views"] = String(opts.maxViews)
   if (opts.password) headers["X-Vectr-Password"] = opts.password
+  if (opts.nameFormat) headers["X-Vectr-Name-Format"] = opts.nameFormat
+  if (opts.convert) headers["X-Vectr-Convert"] = opts.convert
+  if (opts.keepName === true) headers["X-Vectr-Keep-Name"] = "on"
+  if (opts.keepName === false) headers["X-Vectr-Keep-Name"] = "off"
+  if (opts.domain) headers["X-Vectr-Domain"] = opts.domain
+  if (opts.purpose) headers["X-Vectr-Purpose"] = opts.purpose
   return headers
 }
 

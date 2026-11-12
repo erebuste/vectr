@@ -45,6 +45,8 @@ export type AdminJob = {
   params: unknown
   result: unknown
   error: string | null
+  file: string | null
+  size: number | null
   createdAt: string
   finishedAt: string | null
 }
@@ -75,6 +77,18 @@ export function pollDelay(states: string[]): number | null {
   return states.some((state) => state === "queued" || state === "running") ? pollIntervalMs : null
 }
 
+const pollBackoffCapMs = 30_000
+
+// pollDelayAfter keeps polling after a failed load. The wait doubles from 2s and stops growing at 30s.
+// A successful load passes the job states and a failure count of 0.
+export function pollDelayAfter(states: string[] | null, failures: number): number | null {
+  if (states === null) {
+    const steps = Math.min(Math.max(failures, 1) - 1, 4)
+    return Math.min(pollIntervalMs * 2 ** steps, pollBackoffCapMs)
+  }
+  return pollDelay(states)
+}
+
 export function readActionResult(result: unknown): ActionResult | null {
   if (typeof result !== "object" || result === null || !("count" in result)) return null
   const count = result.count
@@ -90,7 +104,7 @@ export function isRunning(state: string): boolean {
 }
 
 // usePolledList loads a job list and polls every 2s while one of the watched jobs is open.
-// The timer is cleared on unmount and is not scheduled again once none are running.
+// A failed load keeps polling, waiting longer each time up to 30s. The timer is cleared on unmount.
 export function usePolledList(path: string, reload: number, kinds?: readonly string[]) {
   const [items, setItems] = useState<AdminJob[]>([])
   const [error, setError] = useState("")
@@ -99,17 +113,26 @@ export function usePolledList(path: string, reload: number, kinds?: readonly str
   useEffect(() => {
     let gone = false
     let timer = 0
+    let failures = 0
     async function load() {
       try {
         const next = await api<AdminJob[]>("GET", path)
         if (gone) return
+        failures = 0
         const relevant = kinds === undefined ? next : next.filter((item) => kinds.includes(item.kind))
         setItems(relevant)
         setError("")
-        const delay = pollDelay(relevant.map((item) => item.state))
+        const delay = pollDelayAfter(
+          relevant.map((item) => item.state),
+          0,
+        )
         if (delay !== null) timer = window.setTimeout(() => void load(), delay)
       } catch (err) {
-        if (!gone) setError(errorText(err))
+        if (gone) return
+        failures += 1
+        setError(errorText(err))
+        const delay = pollDelayAfter(null, failures)
+        if (delay !== null) timer = window.setTimeout(() => void load(), delay)
       } finally {
         if (!gone) setReady(true)
       }

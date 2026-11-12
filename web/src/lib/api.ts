@@ -10,11 +10,19 @@ export class ApiError extends Error {
   }
 }
 
+export type Domain = {
+  origin: string
+  isPrimary: boolean
+  createdAt: string
+}
+
 export type Session = {
   id: number
   username: string
   role: string
   linkBaseUrl: string
+  domains: Domain[]
+  domain: string
   maxUploadBytes: number
   chunkBytes: number
 }

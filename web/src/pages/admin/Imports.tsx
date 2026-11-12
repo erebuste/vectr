@@ -252,7 +252,7 @@ export function Imports() {
                   onChange={(event) => setDatabaseUrl(event.target.value)}
                   required
                 />
-                <FieldDescription>The address is not shown again after you start the import.</FieldDescription>
+                <FieldDescription>The address is only sent to the server; it is never shown in job lists or reports.</FieldDescription>
                 <FieldError>{databaseError}</FieldError>
               </Field>
               <Field data-invalid={uploadsError !== "" || undefined}>

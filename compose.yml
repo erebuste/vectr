@@ -31,6 +31,8 @@ services:
       VECTR_CHUNK_BYTES: ${VECTR_CHUNK_BYTES:-}
     volumes:
       - ./data:/data
+      # Zipline import reads this folder. Example:
+      # - /path/to/zipline/uploads:/import/zipline:ro
     ports:
       - "${VECTR_PORT:-8200}:8200"
     healthcheck:

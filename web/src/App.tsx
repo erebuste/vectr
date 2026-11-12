@@ -6,9 +6,11 @@ import { Admin } from "@/pages/Admin"
 import { Files } from "@/pages/Files"
 import { Login } from "@/pages/Login"
 import { Register } from "@/pages/Register"
+import { Exports } from "@/pages/Exports"
 import { Settings } from "@/pages/Settings"
 import { Stats } from "@/pages/Stats"
 import { Upload } from "@/pages/Upload"
+import { Uploaders } from "@/pages/Uploaders"
 
 function AdminPage() {
   const session = useOutletContext<Session>()
@@ -52,6 +54,8 @@ export default function App() {
           <Route index element={<Navigate to="/files" replace />} />
           <Route path="/files" element={<Files />} />
           <Route path="/upload" element={<Upload />} />
+          <Route path="/uploaders" element={<Uploaders />} />
+          <Route path="/exports" element={<Exports />} />
           <Route path="/stats" element={<Stats />} />
           <Route path="/settings" element={<Settings />} />
           <Route path="/admin" element={<AdminPage />} />

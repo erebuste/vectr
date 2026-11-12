@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, test, vi } from "vitest"
-import { configureUpload, planChunks, uploadFile } from "./upload.ts"
+import { configureUpload, planChunks, uploadFile, uploadImport } from "./upload.ts"
 
 const done = { url: "https://i.tagged.icu/i/abcdefgh.bin", name: "abcdefgh.bin" }
 
@@ -216,6 +216,48 @@ test("uploadFile retries a failed piece", async () => {
   expect(sessionStorage.getItem(storageKey(file))).toBe("up2")
 })
 
+test("uploadFile sends option headers", async () => {
+  const opts = {
+    nameFormat: "filename",
+    convert: "png" as const,
+    keepName: false,
+    domain: "https://i.tagged.icu",
+  }
+  const small = fileOf(3, "named.bin")
+  configureUpload({ chunkBytes: 8 })
+  const smallCalls = install(() => json(done))
+
+  await uploadFile(small, opts, () => {})
+
+  expect(header(smallCalls[0].init, "X-Vectr-Name-Format")).toBe("filename")
+  expect(header(smallCalls[0].init, "X-Vectr-Convert")).toBe("png")
+  expect(header(smallCalls[0].init, "X-Vectr-Keep-Name")).toBe("off")
+  expect(header(smallCalls[0].init, "X-Vectr-Domain")).toBe("https://i.tagged.icu")
+
+  const large = fileOf(10, "named-large.bin")
+  configureUpload({ chunkBytes: 4 })
+  const largeCalls = install((url, init) => {
+    const method = methodOf(init)
+    if (method === "POST" && url === "/api/uploads") return json({ id: "up1", chunkBytes: 4 }, 201)
+    if (method === "GET") return json({ chunkBytes: 4, received: [0, 1, 2] })
+    if (url.endsWith("/complete")) return json(done)
+    throw new Error(`unexpected ${method} ${url}`)
+  })
+
+  await uploadFile(large, opts, () => {})
+
+  const create = largeCalls[0]
+  expect(methodOf(create.init)).toBe("POST")
+  expect(create.url).toBe("/api/uploads")
+  expect(header(create.init, "X-Vectr-Name-Format")).toBe("filename")
+  expect(header(create.init, "X-Vectr-Convert")).toBe("png")
+  expect(header(create.init, "X-Vectr-Keep-Name")).toBe("off")
+  expect(header(create.init, "X-Vectr-Domain")).toBe("https://i.tagged.icu")
+  const complete = largeCalls.find((call) => call.url.endsWith("/complete"))
+  expect(header(complete!.init, "X-Vectr-Name-Format")).toBeNull()
+  expect(header(complete!.init, "X-Vectr-Domain")).toBeNull()
+})
+
 test("uploadFile passes options as headers", async () => {
   const opts = { expires: "7d", maxViews: 4, password: "s3cret" }
   const small = fileOf(3, "small.bin")
@@ -341,4 +383,24 @@ test("uploadFile retries a failed complete", async () => {
   expect(calls.filter((call) => call.url.endsWith("/complete"))).toHaveLength(3)
   expect(sleep.mock.calls.map((call) => call[0])).toEqual([1000, 2000])
   expect(sessionStorage.getItem(storageKey(file))).toBeNull()
+})
+
+test("uploadImport forces a split upload and sends the purpose header on create", async () => {
+  const file = fileOf(3, "export.zip")
+  configureUpload({ chunkBytes: 8 })
+  const calls = install((url, init) => {
+    const method = methodOf(init)
+    if (method === "POST" && url === "/api/uploads") return json({ id: "imp1", chunkBytes: 8 }, 201)
+    if (method === "GET") return json({ chunkBytes: 8, received: [0] })
+    if (url.endsWith("/complete")) return json({ id: 9, state: "queued" }, 202)
+    throw new Error(`unexpected ${method} ${url}`)
+  })
+
+  await uploadImport(file, () => {})
+
+  expect(calls[0].url).toBe("/api/uploads")
+  expect(header(calls[0].init, "X-Vectr-Purpose")).toBe("import")
+  const complete = calls.find((call) => call.url.endsWith("/complete"))
+  expect(header(complete!.init, "X-Vectr-Purpose")).toBeNull()
+  expect(sessionStorage.getItem(`${storageKey(file)}:import`)).toBeNull()
 })

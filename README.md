@@ -46,11 +46,82 @@ instead of Vectr's own "File is larger than the limit" (413) message; the limit 
 
 ## ShareX
 
-Sign in, open **Settings**, and press **Download ShareX config**; import the `.sxcu` file in ShareX (Destinations, Custom
-uploader settings). It posts `multipart/form-data` field `file` to `https://share.tagged.icu/api/upload` with your upload
-token in the `Authorization` header and reads the link from `url` in the JSON reply. Regenerating the token on the same page
-invalidates the old config. Optional request headers: `X-Vectr-Expires` (for example `7d`), `X-Vectr-Max-Views`,
-`X-Vectr-Password`.
+Sign in, open **Uploaders**, create an uploader, and press **Download ShareX config**. Import the `.sxcu` file in ShareX
+(Destinations, Custom uploader settings). It posts `multipart/form-data` field `file` to `/api/upload` with that uploader's
+token in the `Authorization` header and reads the link from `url` in the JSON reply. You can keep several uploaders. Editing
+an uploader changes it immediately; no need to re-import into ShareX. Deleting an uploader stops its token.
+
+## Upload options
+
+An upload can set its own name format, image conversion, whether a download keeps the original file name, and which domain
+the link uses. From ShareX or any other client, send these headers on the single `POST /api/upload` or on the split upload's
+create request (`POST /api/uploads`). The complete request does not carry them.
+
+| Header | Values |
+|---|---|
+| `X-Vectr-Name-Format` | `random`, `date`, `filename`, or `gfycat` |
+| `X-Vectr-Convert` | `off`, `png`, `jpg`, or `webp` |
+| `X-Vectr-Keep-Name` | `on` or `off` |
+| `X-Vectr-Domain` | one of this server's domains, such as `https://i.tagged.icu` |
+| `X-Vectr-Expires` | a duration such as `7d` or `12h`, or `never` |
+| `X-Vectr-Max-Views` | a whole number of at least 1 |
+| `X-Vectr-Password` | the password a viewer must enter |
+
+Leave a header off to use the next default below. An empty header is refused.
+
+The first value that is set wins:
+
+1. The upload itself (the Upload page for that batch, or the headers above).
+2. For a token upload, that uploader's own settings. A setting left on Default is not set.
+3. The user's defaults. Token uploads use **App uploads**. The Upload page uses **Manual uploads**. Name format, convert, and keep original name are saved separately for those two. The default domain is one choice for the account.
+4. The server's file settings (Admin → Files), and the primary domain.
+
+The Upload page starts from the Manual defaults. Server default on Settings means "use step 4".
+
+HEIC and AVIF convert when they are single images. Tiled ones, which includes most phone photos, are stored as uploaded because the bundled ffmpeg decodes only their first tile.
+
+## Uploaders
+
+Each uploader has a name, a token, and its own settings: name format, convert, max views, domain, keep original name, expiry, and password. Default on any of those falls back to the user's App uploads defaults (and then to the server). The token is shown once, with Copy and Download ShareX config. The list shows when each uploader was last used. Rename, edit, and delete are on the same page. Editing an uploader changes it immediately; no need to re-import into ShareX.
+
+## Domains
+
+An admin keeps a list of domains (full origins such as `https://i.tagged.icu`) and marks one primary. A user can pick a default domain; otherwise links use the primary. An uploader and an Upload-page batch can pick one too. Files are served on every domain that reaches the server, so changing the domain of new uploads does not break old links. Removing a domain sends users and uploaders that chose it back to the primary for new uploads. The primary cannot be removed while it is primary.
+
+## File route
+
+The admin file route (the `/i` in `https://i.tagged.icu/i/<name>`) is the path of every link. Changing the file route makes every existing link on the old route stop working (404). New uploads use the new route. The Admin page asks you to confirm before it saves a new route.
+
+## Rate limits
+
+Upload limiting is on by default: 10 uploads per 60 seconds, counted per user. Admins bypass it. A split upload counts once, when it is created. An address on the allow list skips the upload limit. Over the limit, Vectr answers 429 with "Too many uploads. Try again in N seconds."
+
+Link guessing is separate. After 60 misses on file links in a minute, that address gets 429 on file links for the rest of the minute. The client address comes from the trusted-proxy rule in `.env`.
+
+## Exports
+
+**Exports** builds a zip of your files in the background. You can leave the page. The list shows Queued, Building, Ready, or Failed, plus the size, the date, and any error. Download and Delete are on that row. One export runs at a time; starting another answers "An export is already running." Deleting one that is still running answers "An export is still running." A finished export is kept for 7 days, then removed. The zip holds the files and `files.json`, including each file's expiry, view limit, view count, password hash, and keep-original-name flag.
+
+## Server actions
+
+Admins, on **Admin → Actions**:
+
+- **Clear zero-byte files** deletes files recorded as 0 bytes, after you confirm.
+- **Clear temp files** deletes leftovers in the temp folder older than one hour. An upload in progress and a building export are left alone.
+- **Re-check file sizes** reads each file's size from disk and corrects the record. Files missing from disk can be listed, and their records can be deleted.
+- **Generate thumbnails** queues missing or failed thumbnails, or redoes all of them, in the background.
+
+## Imports
+
+**From Vectr.** On **Exports → Import**, choose a Vectr export zip. The zip size is not limited, but the size of each file inside it is. Files over the limit, with a disabled extension, already present, or already expired are skipped and listed with the reason. The page shows the upload's progress, then the job: imported count, skipped items, and any note. One import at a time. If one is already unfinished, or there is not enough disk space, the page shows the server's refusal, including "too many files" when the zip is over the entry limit.
+
+**From Zipline.** Admins use **Admin → Imports**. The uploads folder must be inside `/import` in the container, or inside `VECTR_IMPORT_ROOT` when that is set (the default is `/import`). Mount it read-only, for example under the `vectr` service:
+
+```yaml
+- /path/to/zipline/uploads:/import/zipline:ro
+```
+
+Run a dry run first, then the real import. Zipline's data is not modified. The same import is also available as `bash scripts/zipline-import.sh` (see below).
 
 ## Updating
 
@@ -110,7 +181,7 @@ Zipline's database (user and database `zipline`; override with `ZIPLINE_DB_USER`
 - `cmd/vectr/main.go`: entry point, subcommands `serve` (default) and `import-zipline`.
 - `internal/config`: environment parsing. `internal/db`: connection and the embedded forward-only migrations in `internal/db/migrations`.
 - `internal/store`: all SQL. `internal/storage`: the data folder (files, thumbs, previews, tmp).
-- `internal/httpapi`: routes, auth, uploads (single and split), serving links, text viewer, files, stats, admin, per-user export.
+- `internal/httpapi`: routes, auth, uploads (single and split), serving links, text viewer, files, stats, admin, uploaders, background exports and imports.
 - `internal/thumb`: ffmpeg thumbnails and previews. `internal/janitor`: expiry and stale-upload cleanup. `internal/zipline`: the importer.
 - `web/`: the React panel (`npm run build` writes `web/dist`, which `web/embed.go` embeds into the binary).
 - `Dockerfile` (panel, then Go binary, then Alpine runtime with ffmpeg), `scripts/docker-entrypoint.sh` (chowns `/data`, drops to the `vectr` user), `compose.yml`.

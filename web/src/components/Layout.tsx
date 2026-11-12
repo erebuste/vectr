@@ -7,6 +7,8 @@ import { api, type Session } from "@/lib/api"
 const entries = [
   { to: "/files", label: "Files" },
   { to: "/upload", label: "Upload" },
+  { to: "/uploaders", label: "Uploaders" },
+  { to: "/exports", label: "Exports" },
   { to: "/stats", label: "Stats" },
   { to: "/settings", label: "Settings" },
 ] as const
