@@ -15,6 +15,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/tagged/vectr/internal/procutil"
 	"github.com/tagged/vectr/internal/storage"
 	"github.com/tagged/vectr/internal/store"
 )
@@ -116,29 +117,20 @@ func nonempty(path string) error {
 	return err
 }
 
-// boundedOutput limits memory used by diagnostics from untrusted media.
-type boundedOutput struct{ data []byte }
-
-func (b *boundedOutput) Write(p []byte) (int, error) {
-	n := len(p)
-	b.data = append(b.data, p[:min(n, 4096-len(b.data))]...)
-	return n, nil
-}
-
 func command(ctx context.Context, name string, args ...string) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, 60*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, name, args...)
 	cmd.WaitDelay = time.Second
-	var out, stderr boundedOutput
+	var out, stderr procutil.BoundedOutput
 	cmd.Stdout, cmd.Stderr = &out, &stderr
 	if err := cmd.Run(); err != nil {
 		if ctx.Err() != nil {
 			err = ctx.Err()
 		}
-		return "", fmt.Errorf("%s: %w: %s", name, err, strings.TrimSpace(string(stderr.data)))
+		return "", fmt.Errorf("%s: %w: %s", name, err, strings.TrimSpace(string(stderr.Data)))
 	}
-	return string(out.data), nil
+	return string(out.Data), nil
 }
 
 // Queue is an in-process pool. Run once in a goroutine, and cancel its context to stop

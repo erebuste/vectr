@@ -10,6 +10,8 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"github.com/tagged/vectr/internal/procutil"
 )
 
 // Image writes src's first frame as target ("png", "jpg" or "webp") to a new temp file in dstDir
@@ -69,22 +71,13 @@ func Image(ctx context.Context, src, dstDir, target string) (string, error) {
 func run(ctx context.Context, name string, args ...string) (string, error) {
 	cmd := exec.CommandContext(ctx, name, args...)
 	cmd.WaitDelay = time.Second
-	var stdout, stderr boundedOutput
+	var stdout, stderr procutil.BoundedOutput
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 	if err := cmd.Run(); err != nil {
 		if ctx.Err() != nil {
 			err = ctx.Err()
 		}
-		return "", fmt.Errorf("%s: %w: %s", name, err, strings.TrimSpace(string(stderr.data)))
+		return "", fmt.Errorf("%s: %w: %s", name, err, strings.TrimSpace(string(stderr.Data)))
 	}
-	return string(stdout.data), nil
-}
-
-// boundedOutput limits memory used by diagnostics from untrusted media.
-type boundedOutput struct{ data []byte }
-
-func (b *boundedOutput) Write(p []byte) (int, error) {
-	n := len(p)
-	b.data = append(b.data, p[:min(n, 4096-len(b.data))]...)
-	return n, nil
+	return string(stdout.Data), nil
 }

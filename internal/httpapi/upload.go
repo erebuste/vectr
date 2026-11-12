@@ -249,7 +249,10 @@ func (s *server) finalize(ctx context.Context, user store.User, tmpPath, origina
 		out, err := s.Convert(ctx, tmpPath, filepath.Dir(tmpPath), opts.Convert)
 		var info os.FileInfo
 		if err == nil {
-			if info, err = os.Stat(out); err != nil {
+			if info, err = os.Stat(out); err == nil && info.Size() > st.MaxUploadBytes {
+				err = fmt.Errorf("output is %s, over the upload limit", HumanSize(info.Size()))
+			}
+			if err != nil {
 				os.Remove(out)
 			}
 		}

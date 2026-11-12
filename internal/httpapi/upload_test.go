@@ -567,3 +567,25 @@ func TestUploadConvertSkips(t *testing.T) {
 		t.Fatalf("Convert called %d times", n)
 	}
 }
+
+// A conversion larger than the upload limit is discarded: the original is stored.
+func TestUploadConvertOverLimitKeepsOriginal(t *testing.T) {
+	orig := convertFixture(t, "convert/testdata/photo.webp")
+	env := testutil.New(t, func(d *httpapi.Deps) {
+		d.Thumbs = nil
+		d.Convert = func(_ context.Context, _, dstDir, target string) (string, error) {
+			out := filepath.Join(dstDir, "big."+target)
+			return out, os.WriteFile(out, make([]byte, len(orig)+1), 0o644)
+		}
+	})
+	putSettings(t, env, func(in map[string]any) { in["maxUploadBytes"] = float64(len(orig)) })
+	status, reply := env.Upload(t, env.AdminToken, "photo.webp", orig, nil)
+	if status != 200 {
+		t.Fatalf("%d %v", status, reply)
+	}
+	name := nameOf(t, reply)
+	if !strings.HasSuffix(name, ".webp") || !bytes.Equal(storedBytes(t, env, reply), orig) {
+		t.Fatalf("stored %s changed", name)
+	}
+	assertTmpEmpty(t, env)
+}
