@@ -11,11 +11,19 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"sync"
 )
 
 type Storage struct {
-	Dir string
+	Dir     string
+	filesMu sync.Mutex
 }
+
+// LockFiles serializes the row-insert/rename publication window with maintenance
+// snapshots and destructive file operations in this single-process server.
+// Keep the lock short: encoding and queue capacity waits belong outside it.
+func (s *Storage) LockFiles()   { s.filesMu.Lock() }
+func (s *Storage) UnlockFiles() { s.filesMu.Unlock() }
 
 // Open creates the sub-folders and proves the folder is writable.
 func Open(dir string) (*Storage, error) {

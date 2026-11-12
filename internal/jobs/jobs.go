@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"runtime/debug"
 	"sync"
 	"syscall"
 	"time"
@@ -15,6 +16,12 @@ import (
 )
 
 var ErrBusy = errors.New("a job of this kind is already active")
+
+// SafeError is an explicitly user-facing failure. Never construct it from external
+// errors: those can contain database queries, credentials or filesystem paths.
+type SafeError string
+
+func (e SafeError) Error() string { return string(e) }
 
 // Artifact is an optional handler result for jobs that produce a downloadable file.
 // File is a name relative to that kind's storage directory, never a user supplied path.
@@ -131,7 +138,7 @@ func (r *Runner) runOne(ctx context.Context, j store.Job, fn handler) {
 	}
 	if err == nil {
 		j.State = "running"
-		result, err = invoke(ctx, j, fn)
+		result, err = r.invoke(ctx, j, fn)
 	}
 	b := json.RawMessage(`{}`)
 	var file *string
@@ -144,9 +151,13 @@ func (r *Runner) runOne(ctx context.Context, j store.Job, fn handler) {
 	}
 	var reason *string
 	if err != nil {
-		message := err.Error()
+		r.Logger.Printf("job %d (%s): %v", j.ID, j.Kind, err)
+		message := "The job failed unexpectedly."
+		var safe SafeError
 		if errors.Is(err, syscall.ENOSPC) {
 			message = "The server is out of disk space."
+		} else if errors.As(err, &safe) {
+			message = safe.Error()
 		}
 		reason = &message
 		b, file, size = json.RawMessage(`{}`), nil, nil
@@ -160,9 +171,10 @@ func (r *Runner) runOne(ctx context.Context, j store.Job, fn handler) {
 	}
 }
 
-func invoke(ctx context.Context, j store.Job, fn handler) (result any, err error) {
+func (r *Runner) invoke(ctx context.Context, j store.Job, fn handler) (result any, err error) {
 	defer func() {
-		if recover() != nil {
+		if p := recover(); p != nil {
+			r.Logger.Printf("job %d (%s) panic: %v\n%s", j.ID, j.Kind, p, debug.Stack())
 			result, err = nil, errors.New("The job failed unexpectedly.")
 		}
 	}()

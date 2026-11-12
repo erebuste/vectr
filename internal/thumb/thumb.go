@@ -140,6 +140,8 @@ type Queue struct {
 	storage *storage.Storage
 	workers int
 	jobs    chan int64
+	space   chan struct{}
+	done    chan struct{}
 	mu      sync.Mutex
 	idle    *sync.Cond
 	pending int
@@ -147,7 +149,7 @@ type Queue struct {
 }
 
 func NewQueue(st *store.Store, sg *storage.Storage, workers int) *Queue {
-	q := &Queue{store: st, storage: sg, workers: max(1, workers), jobs: make(chan int64, 1024)}
+	q := &Queue{store: st, storage: sg, workers: max(1, workers), jobs: make(chan int64, 1024), space: make(chan struct{}, 1), done: make(chan struct{})}
 	q.idle = sync.NewCond(&q.mu)
 	return q
 }
@@ -163,6 +165,36 @@ func (q *Queue) Enqueue(fileID int64) {
 	case q.jobs <- fileID:
 		q.pending++
 	default:
+	}
+}
+
+// EnqueueContext waits for capacity so administrative batch jobs do not silently
+// drop work. Uploads continue to use the nonblocking Enqueue method.
+func (q *Queue) EnqueueContext(ctx context.Context, fileID int64) error {
+	for {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		q.mu.Lock()
+		if q.stopped {
+			q.mu.Unlock()
+			return errors.New("thumbnail queue has stopped")
+		}
+		select {
+		case q.jobs <- fileID:
+			q.pending++
+			q.mu.Unlock()
+			return nil
+		default:
+			q.mu.Unlock()
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-q.done:
+			return errors.New("thumbnail queue has stopped")
+		case <-q.space:
+		}
 	}
 }
 
@@ -193,6 +225,10 @@ func (q *Queue) Run(ctx context.Context) {
 				case <-ctx.Done():
 					return
 				case id := <-q.jobs:
+					select {
+					case q.space <- struct{}{}:
+					default:
+					}
 					q.job(ctx, id)
 				}
 			}
@@ -202,6 +238,7 @@ func (q *Queue) Run(ctx context.Context) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	q.stopped = true
+	close(q.done)
 	// These jobs never started; keep their rows pending so startup can recover them.
 	for len(q.jobs) > 0 {
 		<-q.jobs

@@ -14,6 +14,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/tagged/vectr/internal/actions"
 	"github.com/tagged/vectr/internal/config"
 	"github.com/tagged/vectr/internal/convert"
 	"github.com/tagged/vectr/internal/jobs"
@@ -31,7 +32,7 @@ type Deps struct {
 	NewName      func() string                       // nil: RandomLength random characters from [A-Za-z0-9]
 	Rename       func(oldPath, newPath string) error // nil: os.Rename
 	RemoveAll    func(path string) error             // nil: os.RemoveAll
-	Thumbs       interface{ Enqueue(int64) }         // nil: thumbnail generation disabled
+	Thumbs       actions.ThumbQueue                  // nil: thumbnail generation disabled
 	Panel        fs.FS                               // nil, or an FS with no index.html: panel is not built in
 	Jobs         *jobs.Runner                        // registered here; caller owns Run and shutdown
 	ExportWriter func(io.Writer) io.Writer           // nil: write directly to disk; seam for disk failures
@@ -71,6 +72,7 @@ func New(d Deps) http.Handler {
 	s := &server{Deps: d, throttle: NewThrottle(d.Now), unlockThrottle: NewThrottle(d.Now), registerThrottle: NewThrottle(d.Now)}
 	if s.Jobs != nil {
 		s.Jobs.Register("export", s.buildExport)
+		actions.New(s.Store, s.Storage, s.Thumbs, s.Now).Register(s.Jobs)
 	}
 	s.uploadLimiter, s.guessLimiter = newWindowLimiter(d.Now), newWindowLimiter(d.Now)
 	mux := http.NewServeMux()
@@ -85,6 +87,9 @@ func New(d Deps) http.Handler {
 	mux.HandleFunc("DELETE /api/admin/users/{id}", s.requireAdmin(s.deleteUser))
 	mux.HandleFunc("GET /api/admin/settings", s.requireAdmin(s.getSettings))
 	mux.HandleFunc("GET /api/admin/stats", s.requireAdmin(s.adminStats))
+	mux.HandleFunc("GET /api/admin/actions", s.requireAdmin(s.listActions))
+	mux.HandleFunc("GET /api/admin/actions/zero-files", s.requireAdmin(s.zeroFiles))
+	mux.HandleFunc("POST /api/admin/actions/{kind}", s.requireAdmin(s.startAction))
 	mux.HandleFunc("PUT /api/admin/settings", s.requireAdmin(s.putSettings))
 	mux.HandleFunc("GET /api/admin/domains", s.requireAdmin(s.listDomains))
 	mux.HandleFunc("POST /api/admin/domains", s.requireAdmin(s.addDomain))

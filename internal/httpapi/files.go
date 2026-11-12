@@ -160,6 +160,8 @@ func mayManageFile(r *http.Request, f store.File) bool {
 }
 
 func (s *server) deleteFile(w http.ResponseWriter, r *http.Request) {
+	s.Storage.LockFiles()
+	defer s.Storage.UnlockFiles()
 	f, err := s.Store.FileByName(r.Context(), r.PathValue("name"))
 	if err != nil && !errors.Is(err, store.ErrNotFound) {
 		s.filesFailed(w, "delete lookup", err)

@@ -22,7 +22,7 @@ const uploadMaxAge = 24 * time.Hour
 
 // Sweep deletes dead files (disk first, then the row, so a failure leaves a row the next sweep
 // retries rather than an orphaned file), split uploads older than 24 hours, finished exports
-// older than 7 days, and temp leftovers (sweepTemp). One item failing does not stop the others;
+// older than 7 days, and temp leftovers (SweepTemp). One item failing does not stop the others;
 // removed counts everything gone.
 func Sweep(ctx context.Context, st *store.Store, sg *storage.Storage, now time.Time) (removed int, err error) {
 	var errs []error
@@ -77,54 +77,82 @@ func Sweep(ctx context.Context, st *store.Store, sg *storage.Storage, now time.T
 		}
 		removed++
 	}
-	n, err := sweepTemp(ctx, st, sg, now)
+	n, err := SweepTemp(ctx, st, sg, now, nil)
 	return removed + n, errors.Join(append(errs, err)...)
 }
 
-// sweepTemp removes what interrupted uploads strand in TmpDir: temp files directly in it, and
-// folders in tmp/uploads with no uploads row, once older than 24 hours (so an upload being
-// created is never raced). Nothing outside TmpDir is touched.
-func sweepTemp(ctx context.Context, st *store.Store, sg *storage.Storage, now time.Time) (removed int, err error) {
+// SweepTemp shares the janitor's temp rules with the clear-temp action: only
+// regular files and row-less split-upload folders older than one hour go.
+// Export-related entries and symlinks are left alone; exports/ is never visited.
+// onRemove receives relative names after successful removal and may be nil.
+func SweepTemp(ctx context.Context, st *store.Store, sg *storage.Storage, now time.Time, onRemove func(string)) (removed int, err error) {
 	var errs []error
 	old := func(e os.DirEntry) bool {
 		info, err := e.Info()
-		return err == nil && now.Sub(info.ModTime()) > uploadMaxAge
+		return err == nil && now.Sub(info.ModTime()) > time.Hour
 	}
-	entries, err := os.ReadDir(sg.TmpDir())
-	if err != nil {
-		return 0, err
+	exportRelated := func(name string) bool {
+		name = strings.ToLower(name)
+		return strings.Contains(name, "export") || strings.HasSuffix(name, ".zip") || strings.HasSuffix(name, ".zip.building")
 	}
-	for _, e := range entries {
-		if !e.Type().IsRegular() || !old(e) {
-			continue
+	// Read directory entries in batches too: temp folders can be large after an outage.
+	scan := func(path string, visit func(os.DirEntry) error) error {
+		dir, err := os.Open(path)
+		if err != nil {
+			return err
+		}
+		defer dir.Close()
+		for {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			entries, readErr := dir.ReadDir(256)
+			for _, e := range entries {
+				if err := visit(e); err != nil {
+					errs = append(errs, err)
+				}
+			}
+			if errors.Is(readErr, io.EOF) {
+				return nil
+			}
+			if readErr != nil {
+				return readErr
+			}
+		}
+	}
+	record := func(name string) {
+		removed++
+		if onRemove != nil {
+			onRemove(name)
+		}
+	}
+	err = scan(sg.TmpDir(), func(e os.DirEntry) error {
+		if !e.Type().IsRegular() || !old(e) || exportRelated(e.Name()) {
+			return nil
 		}
 		if err := os.Remove(filepath.Join(sg.TmpDir(), e.Name())); err != nil && !errors.Is(err, os.ErrNotExist) {
-			errs = append(errs, err)
-			continue
+			return err
 		}
-		removed++
-	}
-	entries, err = os.ReadDir(filepath.Join(sg.TmpDir(), "uploads"))
+		record(e.Name())
+		return nil
+	})
 	if err != nil {
-		return removed, errors.Join(append(errs, err)...)
+		errs = append(errs, err)
 	}
-	for _, e := range entries {
-		if !e.IsDir() || !old(e) {
-			continue
+	err = scan(filepath.Join(sg.TmpDir(), "uploads"), func(e os.DirEntry) error {
+		if !e.IsDir() || !old(e) || exportRelated(e.Name()) {
+			return nil
 		}
 		if _, err := st.UploadByID(ctx, e.Name()); !errors.Is(err, store.ErrNotFound) {
-			if err != nil {
-				errs = append(errs, err)
-			}
-			continue
+			return err
 		}
 		if err := os.RemoveAll(sg.UploadDir(e.Name())); err != nil {
-			errs = append(errs, err)
-			continue
+			return err
 		}
-		removed++
-	}
-	return removed, errors.Join(errs...)
+		record(filepath.Join("uploads", e.Name()))
+		return nil
+	})
+	return removed, errors.Join(append(errs, err)...)
 }
 
 // SweepOrphans removes files/ entries (with their thumbnail and preview) that have no row and

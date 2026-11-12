@@ -1,0 +1,209 @@
+// Package actions implements bounded administrative maintenance jobs.
+package actions
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"strings"
+	"time"
+
+	"github.com/tagged/vectr/internal/janitor"
+	"github.com/tagged/vectr/internal/jobs"
+	"github.com/tagged/vectr/internal/storage"
+	"github.com/tagged/vectr/internal/store"
+)
+
+const itemLimit = 1000
+
+// Result counts affected files (corrected sizes plus missing files for requery).
+// Requery lists missing names only; the other actions list affected names.
+type Result struct {
+	Count int      `json:"count"`
+	Items []string `json:"items"`
+	Note  string   `json:"note,omitempty"`
+}
+
+func (r *Result) item(name string) {
+	if len(r.Items) < itemLimit {
+		r.Items = append(r.Items, name)
+	} else {
+		r.Note = "Only the first 1000 items are listed."
+	}
+}
+
+// ThumbQueue preserves the nonblocking upload path and provides backpressure for
+// administrative batches so a full queue cannot silently lose requested work.
+type ThumbQueue interface {
+	Enqueue(int64)
+	EnqueueContext(context.Context, int64) error
+}
+
+type Service struct {
+	store   *store.Store
+	storage *storage.Storage
+	thumbs  ThumbQueue
+	now     func() time.Time
+}
+
+type parameters struct {
+	DeleteMissing bool `json:"deleteMissing"`
+	All           bool `json:"all"`
+}
+
+func New(st *store.Store, sg *storage.Storage, thumbs ThumbQueue, now func() time.Time) *Service {
+	if now == nil {
+		now = time.Now
+	}
+	return &Service{store: st, storage: sg, thumbs: thumbs, now: now}
+}
+
+func (s *Service) Register(r *jobs.Runner) {
+	for _, kind := range []string{"clear-zero", "clear-temp", "requery-size", "thumbnails"} {
+		r.Register(kind, func(ctx context.Context, j store.Job) (any, error) { return s.Run(ctx, j) })
+	}
+}
+
+func (s *Service) remove(ctx context.Context, f store.File) error {
+	// Use the same storage cleanup as normal deletes (original, thumb, preview).
+	// Disk first, as in the janitor, preserves the row for retry on disk failures.
+	if err := s.storage.Remove(f.Name); err != nil {
+		return err
+	}
+	return s.store.DeleteFile(ctx, f.ID)
+}
+
+func (s *Service) Run(ctx context.Context, j store.Job) (Result, error) {
+	result := Result{Items: []string{}}
+	var params parameters
+	if err := json.Unmarshal(j.Params, &params); err != nil {
+		return result, jobs.SafeError("The action parameters are not valid.")
+	}
+	if j.Kind == "clear-temp" {
+		count, err := janitor.SweepTemp(ctx, s.store, s.storage, s.now(), result.item)
+		result.Count = count
+		return result, err
+	}
+	if j.Kind != "clear-zero" && j.Kind != "requery-size" && j.Kind != "thumbnails" {
+		return result, jobs.SafeError("Unknown server action.")
+	}
+	if j.Kind == "thumbnails" && s.thumbs == nil {
+		return result, jobs.SafeError("Thumbnail generation is unavailable.")
+	}
+	// Wait for any publication already in progress before fixing the scan boundary.
+	// Later uploads have higher IDs and are left for the next action.
+	s.storage.LockFiles()
+	upper, err := s.store.ActionFileUpperBound(ctx)
+	s.storage.UnlockFiles()
+	if err != nil {
+		return result, err
+	}
+	err = s.store.VisitActionFiles(ctx, upper, func(f store.File) error {
+		enqueue, err := s.processFile(ctx, f, j.Kind, params, &result)
+		if err != nil {
+			return err
+		}
+		if enqueue {
+			if err := s.thumbs.EnqueueContext(ctx, f.ID); err != nil {
+				return err
+			}
+			result.Count++
+			result.item(f.Name)
+		}
+		return nil
+	})
+	return result, err
+}
+
+// processFile holds the publication lock only for disk and row operations.
+// The caller submits thumbnail work after releasing it.
+func (s *Service) processFile(ctx context.Context, f store.File, kind string, params parameters, result *Result) (bool, error) {
+	s.storage.LockFiles()
+	defer s.storage.UnlockFiles()
+	// A normal delete may have removed this row since the batch was read.
+	// Never remove a replacement upload that reused its name.
+	current, err := s.store.FileByID(ctx, f.ID)
+	if errors.Is(err, store.ErrNotFound) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	f = current
+	// Persisted names are untrusted too (including imported or damaged rows).
+	if f.Name == "" || f.Name == "." || f.Name == ".." || strings.ContainsAny(f.Name, "/\\\x00") {
+		return false, fmt.Errorf("file %d has an unsafe stored name", f.ID)
+	}
+	switch kind {
+	case "clear-zero":
+		if f.Size == 0 {
+			if err := s.remove(ctx, f); err != nil {
+				return false, fmt.Errorf("remove zero-byte file %s: %w", f.Name, err)
+			}
+			result.Count++
+			result.item(f.Name)
+		}
+	case "requery-size":
+		return false, s.requery(ctx, f, params.DeleteMissing, result)
+	case "thumbnails":
+		if f.Kind != "image" && f.Kind != "gif" && f.Kind != "video" {
+			return false, nil
+		}
+		if !params.All && f.ThumbState == "done" {
+			missing, err := s.missingThumbnail(f)
+			if err != nil || !missing {
+				return false, err
+			}
+		}
+		if err := s.store.SetThumb(ctx, f.ID, "pending", f.DurationMS); err != nil {
+			return false, err
+		}
+		return true, nil
+	}
+	return false, nil
+}
+
+func (s *Service) requery(ctx context.Context, f store.File, deleteMissing bool, result *Result) error {
+	info, err := os.Stat(s.storage.FilePath(f.Name))
+	if errors.Is(err, os.ErrNotExist) {
+		if deleteMissing {
+			if err := s.remove(ctx, f); err != nil {
+				return fmt.Errorf("remove missing file %s: %w", f.Name, err)
+			}
+		}
+		result.Count++
+		result.item(f.Name)
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if !info.Mode().IsRegular() {
+		return fmt.Errorf("file %s is not a regular file", f.Name)
+	}
+	if info.Size() != f.Size {
+		if err := s.store.SetFileSize(ctx, f.ID, info.Size()); err != nil {
+			return err
+		}
+		result.Count++
+	}
+	return nil
+}
+
+func (s *Service) missingThumbnail(f store.File) (bool, error) {
+	paths := []string{s.storage.ThumbPath(f.Name)}
+	if f.Kind == "video" {
+		paths = append(paths, s.storage.PreviewPath(f.Name))
+	}
+	for _, path := range paths {
+		if _, err := os.Stat(path); err != nil {
+			if errors.Is(err, os.ErrNotExist) {
+				return true, nil
+			}
+			return false, err
+		}
+	}
+	return false, nil
+}

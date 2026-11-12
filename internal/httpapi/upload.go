@@ -292,6 +292,9 @@ func (s *server) finalize(ctx context.Context, user store.User, tmpPath, origina
 		nf.Application = &opts.Application
 	}
 	var f store.File
+	// Publish the row and bytes together from maintenance's point of view.
+	s.Storage.LockFiles()
+	defer s.Storage.UnlockFiles()
 	for try := 0; try < 10; try++ {
 		nf.Name = s.candidateName(opts.NameFormat, originalName, ext, try, st)
 		if f, err = s.Store.InsertFile(ctx, nf); !errors.Is(err, store.ErrTaken) {

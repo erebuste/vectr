@@ -16,7 +16,7 @@ import (
 
 func (s *server) buildExport(ctx context.Context, j store.Job) (result any, err error) {
 	if j.UserID == nil {
-		return nil, errors.New("An export needs a user.")
+		return nil, jobs.SafeError("An export needs a user.")
 	}
 	if err := os.MkdirAll(s.Storage.ExportDir(), 0700); err != nil {
 		return nil, s.exportFailure(j.ID, err)
@@ -72,7 +72,7 @@ func (s *server) exportFailure(id int64, err error) error {
 	if errors.Is(err, syscall.ENOSPC) {
 		return syscall.ENOSPC
 	}
-	return errors.New("Could not write the export.")
+	return jobs.SafeError("Could not write the export.")
 }
 
 func (s *server) createExport(w http.ResponseWriter, r *http.Request) {

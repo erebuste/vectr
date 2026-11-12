@@ -1,9 +1,13 @@
 package jobs_test
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"log"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -126,6 +130,8 @@ func TestRunnerStaleJobsMarkedFailed(t *testing.T) {
 
 func TestRunnerFailureAndUnknownKind(t *testing.T) {
 	e := testutil.New(t)
+	var logs bytes.Buffer
+	e.Jobs.Logger = log.New(&logs, "", 0)
 	ctx := context.Background()
 	if _, err := e.Jobs.Start(ctx, "unknown", nil, nil); err == nil {
 		t.Fatal("unregistered job accepted")
@@ -136,9 +142,28 @@ func TestRunnerFailureAndUnknownKind(t *testing.T) {
 		t.Fatal(err)
 	}
 	e.Jobs.Wait()
+	if !strings.Contains(logs.String(), "A plain failure.") {
+		t.Fatalf("real failure not logged: %s", logs.String())
+	}
 	j, err = e.Store.JobByID(ctx, j.ID)
-	if err != nil || j.State != "failed" || j.Error == nil || *j.Error != "A plain failure." {
+	if err != nil || j.State != "failed" || j.Error == nil || *j.Error != "The job failed unexpectedly." {
 		t.Fatalf("failed: %+v %v", j, err)
+	}
+}
+
+func TestRunnerUserSafeError(t *testing.T) {
+	e := testutil.New(t)
+	e.Jobs.Register("safe", func(context.Context, store.Job) (any, error) {
+		return nil, fmt.Errorf("handler: %w", jobs.SafeError("The source file is unavailable."))
+	})
+	j, err := e.Jobs.Start(context.Background(), "safe", nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.Jobs.Wait()
+	j, err = e.Store.JobByID(context.Background(), j.ID)
+	if err != nil || j.Error == nil || *j.Error != "The source file is unavailable." {
+		t.Fatalf("safe error: %+v %v", j, err)
 	}
 }
 
@@ -196,6 +221,8 @@ func TestRunnerShutdownFailsActiveAndQueued(t *testing.T) {
 
 func TestRunnerHandlerPanicDoesNotStopQueue(t *testing.T) {
 	e := testutil.New(t)
+	var logs bytes.Buffer
+	e.Jobs.Logger = log.New(&logs, "", 0)
 	e.Jobs.Register("panic", func(context.Context, store.Job) (any, error) { panic("injected failure") })
 	e.Jobs.Register("next", func(context.Context, store.Job) (any, error) { return map[string]bool{"continued": true}, nil })
 	ctx := context.Background()
@@ -208,6 +235,9 @@ func TestRunnerHandlerPanicDoesNotStopQueue(t *testing.T) {
 		t.Fatal(err)
 	}
 	e.Jobs.Wait()
+	if !strings.Contains(logs.String(), "injected failure") || !strings.Contains(logs.String(), "runtime/debug.Stack") {
+		t.Fatalf("panic value and stack not logged: %s", logs.String())
+	}
 	j, err := e.Store.JobByID(ctx, first.ID)
 	if err != nil || j.State != "failed" || j.Error == nil || *j.Error != "The job failed unexpectedly." {
 		t.Fatalf("panic outcome: %+v %v", j, err)
