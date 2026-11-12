@@ -1,6 +1,7 @@
 package httpapi_test
 
 import (
+	"context"
 	"io"
 	"mime"
 	"net/http"
@@ -489,4 +490,34 @@ func TestFileRouteDownload(t *testing.T) {
 		t.Fatalf("text: status %d type %q body %q", res.StatusCode, res.Header.Get("Content-Type"), body)
 	}
 	wantDisposition(t, res, "attachment", "notes.txt")
+}
+
+// The unlock cookie is bound to the file's ID and password: a new password (or a new file under
+// the same name) needs a new unlock.
+func TestUnlockCookieBoundToPassword(t *testing.T) {
+	env := testutil.New(t)
+	path := upload(t, env, "shot.png", pngBytes, map[string]string{"X-Vectr-Password": "hunter22"})
+	res := postPassword(t, env, path, "hunter22")
+	cookies := res.Cookies()
+	if res.StatusCode != 303 || len(cookies) != 1 {
+		t.Fatalf("status %d cookies %v", res.StatusCode, cookies)
+	}
+	get := func() string {
+		return readBody(t, send(t, env.Client, "GET", env.URL+path, nil,
+			map[string]string{"Cookie": cookies[0].Name + "=" + cookies[0].Value}))
+	}
+	if body := get(); body != string(pngBytes) {
+		t.Fatalf("fresh cookie: %q", body)
+	}
+	hash, err := httpapi.HashPassword("another-one")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := env.Store.Pool.Exec(context.Background(), "UPDATE files SET password_hash = $1 WHERE name = $2",
+		hash, strings.TrimPrefix(path, "/i/")); err != nil {
+		t.Fatal(err)
+	}
+	if body := get(); !strings.Contains(body, "<form") {
+		t.Fatalf("cookie for the old password served %q", body)
+	}
 }

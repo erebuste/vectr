@@ -63,7 +63,7 @@ func (s *server) serveFile(w http.ResponseWriter, r *http.Request, name, route s
 // openCounted applies the password check and the view count, then opens the file.
 // On failure it has written the response (and closed nothing it returns). route is the file route.
 func (s *server) openCounted(w http.ResponseWriter, r *http.Request, f store.File, route string) (*os.File, bool) {
-	if f.PasswordHash != nil && !s.unlocked(r, f.Name) {
+	if f.PasswordHash != nil && !s.unlocked(r, f) {
 		action := ""
 		if strings.HasPrefix(r.URL.Path, "/raw/") { // the form posts to the route, where the unlock cookie is scoped
 			action = route + "/" + url.PathEscape(f.Name)
@@ -256,7 +256,7 @@ func (s *server) unlockFile(w http.ResponseWriter, r *http.Request, name, route 
 		return
 	}
 	expiry := strconv.FormatInt(s.Now().Add(unlockTTL).Unix(), 10)
-	mac, err := s.unlockMAC(r, f.Name, expiry)
+	mac, err := s.unlockMAC(r, f, expiry)
 	if err != nil {
 		s.Logger.Printf("unlock %s: %v", f.Name, err)
 		plain(w, http.StatusInternalServerError, "Something went wrong.")
@@ -267,20 +267,21 @@ func (s *server) unlockFile(w http.ResponseWriter, r *http.Request, name, route 
 	http.Redirect(w, r, path, http.StatusSeeOther)
 }
 
-// unlockMAC is HMAC-SHA256(secret, name + "|" + expiry), expiry in unix seconds.
-func (s *server) unlockMAC(r *http.Request, name, expiry string) ([]byte, error) {
+// unlockMAC is HMAC-SHA256(secret, id|expiry|password hash|name), expiry in unix seconds: a cookie
+// stops working when the password changes or the name is reused by another file.
+func (s *server) unlockMAC(r *http.Request, f store.File, expiry string) ([]byte, error) {
 	secret, err := s.Store.Setting(r.Context(), "secret")
 	if err != nil {
 		return nil, err
 	}
 	m := hmac.New(sha256.New, []byte(secret))
-	m.Write([]byte(name + "|" + expiry))
+	m.Write([]byte(strconv.FormatInt(f.ID, 10) + "|" + expiry + "|" + *f.PasswordHash + "|" + f.Name))
 	return m.Sum(nil), nil
 }
 
 // unlocked checks the cookie "<unix expiry>.<hex mac>": not yet expired (per Deps.Now) and signed.
-func (s *server) unlocked(r *http.Request, name string) bool {
-	exp, c, ok := unlockExpiry(r, name)
+func (s *server) unlocked(r *http.Request, f store.File) bool {
+	exp, c, ok := unlockExpiry(r, f.Name)
 	if !ok || s.Now().Unix() >= exp {
 		return false
 	}
@@ -292,9 +293,9 @@ func (s *server) unlocked(r *http.Request, name string) bool {
 	if err != nil {
 		return false
 	}
-	want, err := s.unlockMAC(r, name, expiry)
+	want, err := s.unlockMAC(r, f, expiry)
 	if err != nil {
-		s.Logger.Printf("unlock check %s: %v", name, err)
+		s.Logger.Printf("unlock check %s: %v", f.Name, err)
 		return false
 	}
 	return hmac.Equal(got, want)
