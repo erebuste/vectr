@@ -99,6 +99,15 @@ func (s *Store) SetThumb(ctx context.Context, id int64, state string, durationMS
 	return err
 }
 
+// PendingThumbsPage is up to limit pending thumbnail ids above after and at most upper, in id order.
+func (s *Store) PendingThumbsPage(ctx context.Context, after, upper int64, limit int) ([]int64, error) {
+	rows, err := s.Pool.Query(ctx, "SELECT id FROM files WHERE thumb_state = 'pending' AND id > $1 AND id <= $2 ORDER BY id LIMIT $3", after, upper, limit)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, pgx.RowTo[int64])
+}
+
 func (s *Store) PendingThumbs(ctx context.Context) ([]int64, error) {
 	rows, err := s.Pool.Query(ctx, "SELECT id FROM files WHERE thumb_state = 'pending' ORDER BY id")
 	if err != nil {

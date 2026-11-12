@@ -134,24 +134,26 @@ func command(ctx context.Context, name string, args ...string) (string, error) {
 }
 
 // Queue is an in-process pool. Run once in a goroutine, and cancel its context to stop
-// and join workers. Dropped jobs remain pending in the database for the next startup.
-// Uploads use Enqueue; bulk work (startup, server actions, imports) uses Backfill, which
-// feeds pending rows from the database only to a worker with no upload waiting.
+// and join workers. Jobs not started at shutdown remain pending in the database for the
+// next startup. Uploads use Enqueue; bulk work (startup, server actions, imports) uses
+// Backfill, a pass that feeds pending rows from the database only to a worker with no
+// upload waiting.
 type Queue struct {
 	store   *store.Store
 	storage *storage.Storage
 	workers int
 	jobs    chan int64    // uploads; 1024 slots that bulk work never uses
 	bulk    chan int64    // unbuffered: the backlog feeder hands one row to an idle worker
-	wake    chan struct{} // one requested backlog pass
+	wake    chan struct{} // one requested backlog pass: the coalesced "pending rows wait" flag
 	mu      sync.Mutex
 	idle    *sync.Cond
 	pending int
 	stopped bool
+	batch   int // pending rows read per backlog query
 }
 
 func NewQueue(st *store.Store, sg *storage.Storage, workers int) *Queue {
-	q := &Queue{store: st, storage: sg, workers: max(1, workers), jobs: make(chan int64, 1024), bulk: make(chan int64), wake: make(chan struct{}, 1)}
+	q := &Queue{store: st, storage: sg, workers: max(1, workers), jobs: make(chan int64, 1024), bulk: make(chan int64), wake: make(chan struct{}, 1), batch: 500}
 	q.idle = sync.NewCond(&q.mu)
 	return q
 }
@@ -167,6 +169,9 @@ func (q *Queue) Enqueue(fileID int64) {
 	case q.jobs <- fileID:
 		q.pending++
 	default:
+		// Every slot is taken. The row stays pending, so a backlog pass picks it up once
+		// workers have room; the upload never waits and its thumbnail is not lost.
+		q.requestPass()
 	}
 }
 
@@ -176,9 +181,13 @@ func (q *Queue) Enqueue(fileID int64) {
 func (q *Queue) Backfill() {
 	q.mu.Lock()
 	defer q.mu.Unlock()
-	if q.stopped {
-		return
+	if !q.stopped {
+		q.requestPass()
 	}
+}
+
+// requestPass queues one backlog pass unless one is already queued. Call with q.mu held.
+func (q *Queue) requestPass() {
 	select {
 	case q.wake <- struct{}{}:
 		q.pending++ // the pass itself; released when it has handed out every row
@@ -219,9 +228,28 @@ func (q *Queue) feed(ctx context.Context) {
 			return
 		case <-q.wake:
 		}
-		ids, err := q.store.PendingThumbs(ctx)
-		if err != nil && ctx.Err() == nil {
+		if err := q.pass(ctx); err != nil && ctx.Err() == nil {
 			log.Printf("thumbnail backlog: %v", err)
+		}
+		q.finished() // the pass
+		if ctx.Err() != nil {
+			return
+		}
+	}
+}
+
+// pass hands every row pending at its start to idle workers. It reads q.batch ids at a time
+// above a cursor and up to the highest id at its start, so memory stays constant whatever the
+// backlog; rows added later are left to the next pass.
+func (q *Queue) pass(ctx context.Context) error {
+	upper, err := q.store.ActionFileUpperBound(ctx)
+	if err != nil {
+		return err
+	}
+	for after := int64(0); ; {
+		ids, err := q.store.PendingThumbsPage(ctx, after, upper, q.batch)
+		if err != nil {
+			return err
 		}
 		for _, id := range ids {
 			q.add()
@@ -229,11 +257,13 @@ func (q *Queue) feed(ctx context.Context) {
 			case q.bulk <- id:
 			case <-ctx.Done():
 				q.finished() // this row
-				q.finished() // the pass
-				return
+				return ctx.Err()
 			}
 		}
-		q.finished()
+		if len(ids) < q.batch {
+			return nil
+		}
+		after = ids[len(ids)-1]
 	}
 }
 

@@ -108,7 +108,7 @@ The admin file route (the `/i` in `https://i.tagged.icu/i/<name>`) is the path o
 
 Upload limiting is on by default: 10 uploads per 60 seconds, counted per user. Admins bypass it. A split upload counts once, when it is created. An address on the allow list skips the upload limit. Over the limit, Vectr answers 429 with "Too many uploads. Try again in N seconds."
 
-Link guessing is separate. After 60 misses on file links (the file route and `/raw/`) in a minute, that address gets 429 on both for the rest of the minute. Only names that don't exist count as misses; a real link that has expired or used up its views answers 404 without counting. The client address comes from the trusted-proxy rule in `.env`.
+Link guessing is separate. After 60 misses on file links (the file route and `/raw/`) in a minute, that address gets 429 on both for the rest of the minute. Only names that don't exist count as misses. A real link that has expired or used up its views answers 404 without counting while its file record still exists; once cleanup has deleted the record, requests for it count like any unknown name. The client address comes from the trusted-proxy rule in `.env`.
 
 ## Exports
 

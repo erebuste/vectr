@@ -265,24 +265,84 @@ func TestGenerateCleansUpOnPublishFailure(t *testing.T) {
 	checkEmpty(t, filepath.Dir(dst))
 }
 
-func TestQueueDropsWhenFull(t *testing.T) {
-	env := testutil.New(t)
+// pendingRows inserts n pending image rows with no original (each job fails quickly).
+func pendingRows(t *testing.T, env *testutil.Env, prefix string, n int) []int64 {
+	t.Helper()
 	ctx := context.Background()
 	admin, err := env.Store.UserByName(ctx, "admin")
 	if err != nil {
 		t.Fatal(err)
 	}
-	f, err := env.Store.InsertFile(ctx, store.NewFile{UserID: admin.ID, Name: "dropped.png", OriginalName: "sample.png", Mime: "image/png", Kind: "image", Size: 1})
-	if err != nil {
-		t.Fatal(err)
+	var ids []int64
+	for i := range n {
+		f, err := env.Store.InsertFile(ctx, store.NewFile{UserID: admin.ID, Name: prefix + strconv.Itoa(i) + ".png", OriginalName: "x.png", Mime: "image/png", Kind: "image", Size: 1})
+		if err != nil {
+			t.Fatal(err)
+		}
+		ids = append(ids, f.ID)
 	}
+	return ids
+}
+
+func runQueue(t *testing.T, q *thumb.Queue) {
+	t.Helper()
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { defer close(done); q.Run(ctx) }()
+	t.Cleanup(func() { cancel(); <-done })
+}
+
+func wantProcessed(t *testing.T, env *testutil.Env, ids []int64) {
+	t.Helper()
+	for _, id := range ids {
+		f, err := env.Store.FileByID(context.Background(), id)
+		if err != nil || f.ThumbState == "pending" {
+			t.Fatalf("row %d never processed: %+v %v", id, f, err)
+		}
+	}
+}
+
+// A backlog page holds at most limit rows, in id order, after the cursor and up to the bound.
+func TestPendingThumbsPage(t *testing.T) {
+	env := testutil.New(t)
+	ctx := context.Background()
+	ids := pendingRows(t, env, "page", 3)
+	upper := ids[2]
+	pendingRows(t, env, "later", 1) // above the bound
+	page, err := env.Store.PendingThumbsPage(ctx, 0, upper, 2)
+	if err != nil || len(page) != 2 || page[0] != ids[0] || page[1] != ids[1] {
+		t.Fatalf("first page %v %v", page, err)
+	}
+	page, err = env.Store.PendingThumbsPage(ctx, ids[1], upper, 2)
+	if err != nil || len(page) != 1 || page[0] != ids[2] {
+		t.Fatalf("second page %v %v", page, err)
+	}
+}
+
+// A backlog pass reads the pending rows page by page and reaches all of them.
+func TestQueueBackfillPages(t *testing.T) {
+	env := testutil.New(t)
+	ids := pendingRows(t, env, "paged", 5)
+	q := thumb.NewQueue(env.Store, env.Storage, 1)
+	thumb.SetBatch(q, 2)
+	q.Backfill()
+	runQueue(t, q)
+	q.Wait()
+	wantProcessed(t, env, ids)
+}
+
+// Enqueue never waits; a fresh upload that finds every slot full is still processed later,
+// by a backlog pass, because its row stays pending.
+func TestQueueOverflowStillProcessed(t *testing.T) {
+	env := testutil.New(t)
+	fresh := pendingRows(t, env, "overflow", 1)
 	q := thumb.NewQueue(env.Store, env.Storage, 1)
 	enqueued := make(chan struct{})
 	go func() {
 		for i := range 1024 {
 			q.Enqueue(-int64(i + 1))
 		} // missing rows are harmless jobs
-		q.Enqueue(f.ID)
+		q.Enqueue(fresh[0])
 		close(enqueued)
 	}()
 	select {
@@ -290,15 +350,9 @@ func TestQueueDropsWhenFull(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("Enqueue blocked on a full queue")
 	}
-	workerCtx, cancel := context.WithCancel(ctx)
-	done := make(chan struct{})
-	go func() { defer close(done); q.Run(workerCtx) }()
-	t.Cleanup(func() { cancel(); <-done })
+	runQueue(t, q)
 	q.Wait()
-	got, err := env.Store.FileByID(ctx, f.ID)
-	if err != nil || got.ThumbState != "pending" {
-		t.Fatalf("dropped row %+v %v", got, err)
-	}
+	wantProcessed(t, env, fresh)
 }
 
 // Backfill never waits, even with every upload slot taken, and its pass still reaches the row.

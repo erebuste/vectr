@@ -130,7 +130,7 @@ func (s *Service) Run(ctx context.Context, j store.Job) (Result, error) {
 		}
 		return nil
 	})
-	if result.Count > 0 {
+	if j.Kind == "thumbnails" && result.Count > 0 && s.thumbs != nil {
 		s.thumbs.Backfill()
 	}
 	if everyMissing {

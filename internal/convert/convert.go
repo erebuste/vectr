@@ -47,16 +47,26 @@ func Image(ctx context.Context, src, dstDir, target string) (string, error) {
 		return "", err
 	}
 	if strings.Contains(groups, "Tile Grid") {
-		decoded := out
-		if target != "png" {
-			if decoded, err = tempFile(dstDir, "png"); err != nil {
-				os.Remove(out)
-				return "", err
-			}
-			defer os.Remove(decoded)
+		// heif-dec gets a private folder: with several top-level images it writes numbered files
+		// (<name>-1.png, <name>-2.png) instead of <name>, and those must not escape cleanup.
+		// heif-dec 1.23 can't be told to decode only the primary image, so such files are refused.
+		dir, derr := os.MkdirTemp(dstDir, ".convert-heif-*")
+		if derr != nil {
+			os.Remove(out)
+			return "", derr
 		}
-		_, err = run(ctx, "heif-dec", src, decoded)
+		defer os.RemoveAll(dir)
+		decoded := filepath.Join(dir, "decoded.png")
+		if _, err = run(ctx, "heif-dec", src, decoded); err == nil {
+			if info, serr := os.Lstat(decoded); serr != nil || !info.Mode().IsRegular() {
+				err = errors.New("heif-dec wrote no single image: files with several images are not supported")
+			}
+		}
 		src = decoded
+		if err == nil && target == "png" {
+			err = os.Rename(decoded, out)
+			src = out
+		}
 	}
 	if err == nil && src != out {
 		args := append([]string{"-nostdin", "-hide_banner", "-loglevel", "error", "-y", "-protocol_whitelist", "file",

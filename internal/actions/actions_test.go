@@ -99,6 +99,16 @@ func TestClearZero(t *testing.T) {
 	}
 }
 
+// Without thumbnail generation, the other actions still finish (no Backfill on a nil queue).
+func TestClearZeroWithoutThumbs(t *testing.T) {
+	e := testutil.New(t)
+	fixture(t, e, "zero.txt", "other", "", 0)
+	r, err := actions.New(e.Store, e.Storage, nil, e.Clock.Now).Run(context.Background(), store.Job{Kind: "clear-zero", Params: json.RawMessage(`{}`)})
+	if err != nil || r.Count != 1 {
+		t.Fatalf("result: %+v %v", r, err)
+	}
+}
+
 func TestClearTempKeepsLiveWork(t *testing.T) {
 	e := testutil.New(t)
 	now := e.Clock.Now()

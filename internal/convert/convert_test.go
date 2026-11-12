@@ -155,6 +155,19 @@ func TestImageTileGridWithoutHeifDec(t *testing.T) {
 	checkEmpty(t, dir)
 }
 
+// A file with several top-level images makes heif-dec write numbered outputs (<out>-1.png,
+// <out>-2.png) and succeed. That is refused (the upload keeps the original), with nothing left.
+func TestImageTileGridSeveralImages(t *testing.T) {
+	pathWith(t, map[string]string{"heif-dec": "#!/bin/sh\nfor i in 1 2; do echo image > \"${2%.png}-$i.png\"; done\n"})
+	for _, target := range []string{"png", "webp"} {
+		dir := t.TempDir()
+		if out, err := convert.Image(context.Background(), "testdata/grid.avif", dir, target); err == nil {
+			t.Fatalf("%s: converted to %s", target, out)
+		}
+		checkEmpty(t, dir)
+	}
+}
+
 // heif-dec failing after writing part of its output leaves nothing behind, for every target.
 func TestImageTileGridHeifDecFails(t *testing.T) {
 	pathWith(t, map[string]string{"heif-dec": "#!/bin/sh\necho partial > \"$2\"\necho broken >&2\nexit 1\n"})
