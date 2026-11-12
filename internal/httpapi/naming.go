@@ -18,9 +18,14 @@ var (
 	dateTokens  = regexp.MustCompile(`YYYY|MM|DD|HH|mm|ss`)
 )
 
+// gfycatPicks is how many fresh Gfycat names are tried before a clash adds "-" and 4 random
+// characters, so a small word list (one adjective) can't run out of tries and fail an upload.
+const gfycatPicks = 5
+
 // candidateName is the name to try on attempt try (0 first) for an upload in format (""
-// is random: split uploads started before name formats existed). Random and Gfycat pick
-// anew on each try; date and filename add "-" and 4 random characters after the first.
+// is random: split uploads started before name formats existed). Random picks anew on each
+// try, Gfycat for its first gfycatPicks tries; date and filename (and Gfycat after that) add
+// "-" and 4 random characters after the first.
 // A name that is not a safe file name falls back to random, so naming never fails an upload.
 func (s *server) candidateName(format, original, ext string, try int, st store.ServerSettings) string {
 	name := s.formatName(format, original, ext, try, st)
@@ -34,7 +39,11 @@ func (s *server) formatName(format, original, ext string, try int, st store.Serv
 	var stem string
 	switch format {
 	case "gfycat":
-		return gfycatName(st.WordCount, st.WordSeparator) + ext
+		stem = s.gfycatStem(st)
+		if try < gfycatPicks { // pick again first; after that, the date/file-name clash rule
+			return stem + ext
+		}
+		return stem + "-" + randomName(4) + ext
 	case "date":
 		stem = formatDate(s.Now(), st.DatePattern)
 	case "filename":
@@ -57,6 +66,14 @@ func (s *server) randomStem(st store.ServerSettings) string {
 		return s.NewName()
 	}
 	return randomName(st.RandomLength)
+}
+
+// gfycatStem is Deps.NewName when a test set it, else WordCount adjectives and an animal.
+func (s *server) gfycatStem(st store.ServerSettings) string {
+	if s.NewName != nil {
+		return s.NewName()
+	}
+	return gfycatName(st.WordCount, st.WordSeparator)
 }
 
 // fileNameStem is original without its extension, made link-safe: spaces become "-", runs

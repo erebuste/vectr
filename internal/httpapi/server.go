@@ -29,7 +29,7 @@ type Deps struct {
 	Config       config.Config
 	Now          func() time.Time
 	Logger       *log.Logger                         // nil: log.Default()
-	NewName      func() string                       // nil: RandomLength random characters from [A-Za-z0-9]
+	NewName      func() string                       // nil: random characters (random format) or words (gfycat format)
 	Rename       func(oldPath, newPath string) error // nil: os.Rename
 	RemoveAll    func(path string) error             // nil: os.RemoveAll
 	Thumbs       actions.ThumbQueue                  // nil: thumbnail generation disabled

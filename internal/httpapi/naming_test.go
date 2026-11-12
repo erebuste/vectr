@@ -165,6 +165,18 @@ func TestSplitUploadLegacyNameFormat(t *testing.T) {
 	}
 }
 
+// Gfycat picks again a few times, then takes the date/file-name clash rule instead of failing.
+func TestUploadGfycatClashFallsBack(t *testing.T) {
+	var calls atomic.Int32
+	env := testutil.New(t, func(d *httpapi.Deps) {
+		d.NewName = func() string { calls.Add(1); return "taken" }
+	})
+	takenRow(t, env, "taken.png")
+	if n := uploadNamed(t, env, "shot.png", "gfycat"); !regexp.MustCompile(`^taken-[A-Za-z0-9]{4}\.png$`).MatchString(n) {
+		t.Fatalf("got %q after %d picks", n, calls.Load())
+	}
+}
+
 func TestUploadGfycatName(t *testing.T) {
 	env := testutil.New(t)
 	if n := uploadNamed(t, env, "shot.png", "gfycat"); !regexp.MustCompile(`^[a-z]+-[a-z]+-[a-z]+\.png$`).MatchString(n) {
