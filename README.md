@@ -127,7 +127,7 @@ Admins, on **Admin → Actions**:
 
 ## Imports
 
-**From Vectr.** On **Exports → Import**, choose a Vectr export zip. The zip size is not limited, but the size of each file inside it is. Files over the limit, with a disabled extension, already present, or already expired are skipped and listed with the reason. The page shows the upload's progress, then the job: imported count, skipped items, and any note. One import at a time. If one is already unfinished, or there is not enough disk space, the page shows the server's refusal, including "too many files" when the zip is over the entry limit.
+**From Vectr.** On **Exports → Import**, choose a Vectr export zip. The zip size is not limited, but the size of each file inside it is. Files over the limit, with a disabled extension, already present, or already expired are skipped and listed with the reason. The page shows the upload's progress, then the job: imported count, skipped items, and any note. One import at a time. If one is already unfinished, or there is not enough disk space, the page shows the server's refusal, including "too many files" when the zip is over the entry limit. If the unpacked files would take more than the free disk space (leaving 1 GiB spare), the job stops there with "There isn't enough free disk space to finish this import." and keeps the files imported so far.
 
 
 Importing is for moving between servers. File names are unique across the whole server, so importing an export into another account on the same server skips every file as already present.

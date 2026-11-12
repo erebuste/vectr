@@ -146,7 +146,7 @@ func TestVectrImportRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	rep, err := vectrimport.Import(ctx, zipPath, to, dst.Store, dst.Storage, settings)
+	rep, err := vectrimport.Import(ctx, zipPath, to, dst.Store, dst.Storage, settings, noLimit)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -221,7 +221,7 @@ func TestVectrImportSkips(t *testing.T) {
 			CRC32: crc32.ChecksumIEEE(bomb), CompressedSize64: uint64(len(bomb)), UncompressedSize64: 5}},
 	)
 	settings := store.ServerSettings{MaxUploadBytes: 10, DisabledExt: []string{"exe"}, AssumeMime: true}
-	rep, err := vectrimport.Import(ctx, zipPath, to, env.Store, env.Storage, settings)
+	rep, err := vectrimport.Import(ctx, zipPath, to, env.Store, env.Storage, settings, noLimit)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -266,7 +266,7 @@ func TestVectrImportOldZipNoProtections(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	rep, err := vectrimport.Import(ctx, zipPath, to, env.Store, env.Storage, settings)
+	rep, err := vectrimport.Import(ctx, zipPath, to, env.Store, env.Storage, settings, noLimit)
 	if err != nil || rep.Imported != 1 {
 		t.Fatalf("%+v %v", rep, err)
 	}
@@ -286,7 +286,7 @@ func TestVectrImportNotAZip(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "x.zip")
 	os.WriteFile(path, []byte("not a zip"), 0o600)
 	_, err := vectrimport.Import(context.Background(), path, userID(t, env, "admin"), env.Store, env.Storage,
-		store.ServerSettings{MaxUploadBytes: 10})
+		store.ServerSettings{MaxUploadBytes: 10}, noLimit)
 	if err == nil || err.Error() != "This is not a Vectr export zip." {
 		t.Fatalf("err %v", err)
 	}
@@ -296,7 +296,7 @@ func importErr(t *testing.T, zipPath string) error {
 	t.Helper()
 	env := testutil.New(t)
 	rep, err := vectrimport.Import(context.Background(), zipPath, userID(t, env, "admin"), env.Store, env.Storage,
-		store.ServerSettings{MaxUploadBytes: 1 << 20})
+		store.ServerSettings{MaxUploadBytes: 1 << 20}, noLimit)
 	var safe jobs.SafeError
 	if err == nil || !errors.As(err, &safe) {
 		t.Fatalf("found %d, imported %d, err %v: want a user-facing error", rep.Found, rep.Imported, err)
@@ -312,7 +312,7 @@ func TestVectrImportRefusesCostlyHash(t *testing.T) {
 		"passwordHash":"$argon2id$v=19$m=4194304,t=1,p=1$c2FsdHNhbHRzYWx0c2FsdA$aGFzaGhhc2hoYXNoaGFzaGhhc2hoYXNoaGFzaGhhc2g"},
 		{"name":"b.txt","originalName":"b.txt","size":1,"createdAt":"2024-01-01T00:00:00Z","passwordHash":"plain"}]`
 	zipPath := makeZip(t, meta, entry{name: "files/a.txt", body: []byte("a")}, entry{name: "files/b.txt", body: []byte("b")})
-	rep, err := vectrimport.Import(ctx, zipPath, userID(t, env, "admin"), env.Store, env.Storage, store.ServerSettings{MaxUploadBytes: 10})
+	rep, err := vectrimport.Import(ctx, zipPath, userID(t, env, "admin"), env.Store, env.Storage, store.ServerSettings{MaxUploadBytes: 10}, noLimit)
 	want := vectrimport.Report{Found: 2, Skipped: []vectrimport.Skip{
 		{Name: "a.txt", Reason: "password in a form Vectr cannot check"},
 		{Name: "b.txt", Reason: "password in a form Vectr cannot check"}}}
@@ -345,7 +345,7 @@ func TestVectrImportReportCapped(t *testing.T) {
 	env := testutil.New(t)
 	meta := "[" + strings.Repeat(`{"name":"x","missing":true},`, 1000) + `{"name":"x","missing":true}]`
 	rep, err := vectrimport.Import(context.Background(), makeZip(t, meta), userID(t, env, "admin"), env.Store, env.Storage,
-		store.ServerSettings{MaxUploadBytes: 10})
+		store.ServerSettings{MaxUploadBytes: 10}, noLimit)
 	if err != nil || rep.Found != 1001 || len(rep.Skipped) != 1000 || rep.Unlisted != 1 || rep.Note != "Only the first 1000 skipped files are listed." {
 		t.Fatalf("found %d, listed %d, unlisted %d, note %q, %v", rep.Found, len(rep.Skipped), rep.Unlisted, rep.Note, err)
 	}
@@ -503,5 +503,30 @@ func TestVectrImportBoundsBothDirectoryStarts(t *testing.T) {
 	}
 	if err := importErr(t, path); err.Error() != "The zip holds too many files (the limit is 100000)." {
 		t.Fatal(err)
+	}
+}
+
+const noLimit = 1 << 62
+
+// Each file fits the upload limit, but together they decompress past the free space: the import
+// stops before writing more than it was given room for.
+func TestVectrImportStopsAtFreeSpace(t *testing.T) {
+	ctx := context.Background()
+	env := testutil.New(t)
+	meta := `[{"name":"a.bin","originalName":"a.bin","size":1000,"createdAt":"2024-01-01T00:00:00Z"},
+		{"name":"b.bin","originalName":"b.bin","size":1000,"createdAt":"2024-01-01T00:00:00Z"}]`
+	zeros := make([]byte, 1000)
+	zipPath := makeZip(t, meta, entry{name: "files/a.bin", body: zeros}, entry{name: "files/b.bin", body: zeros})
+	rep, err := vectrimport.Import(ctx, zipPath, userID(t, env, "admin"), env.Store, env.Storage,
+		store.ServerSettings{MaxUploadBytes: 1 << 20}, 1500)
+	var safe jobs.SafeError
+	if !errors.As(err, &safe) || safe.Error() != "There isn't enough free disk space to finish this import." {
+		t.Fatalf("err %v", err)
+	}
+	if rep.Imported != 1 {
+		t.Fatalf("imported %d, want 1", rep.Imported)
+	}
+	if _, err := env.Store.FileByName(ctx, "b.bin"); err == nil {
+		t.Fatal("b.bin imported past the free space")
 	}
 }

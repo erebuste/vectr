@@ -138,7 +138,11 @@ func (s *server) runVectrImport(ctx context.Context, j store.Job) (any, error) {
 	if settings.MaxUploadBytes < 1 {
 		return nil, errors.New("server settings could not be read")
 	}
-	result, err := s.ImportVectr(ctx, path, *j.UserID, settings)
+	free, err := s.FreeBytes(s.Storage.Dir)
+	if err != nil {
+		return nil, s.importError(j, err, "")
+	}
+	result, err := s.ImportVectr(ctx, path, *j.UserID, settings, free-importReserve)
 	s.queueThumbs()
 	return result, s.importError(j, err, "")
 }

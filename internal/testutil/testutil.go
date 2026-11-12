@@ -91,8 +91,8 @@ func New(t *testing.T, opts ...func(*httpapi.Deps)) *Env {
 	queue := thumb.NewQueue(deps.Store, deps.Storage, 2)
 	deps.Thumbs = queue
 	// As cmd/vectr wires them.
-	deps.ImportVectr = func(ctx context.Context, zipPath string, userID int64, settings store.ServerSettings) (any, error) {
-		return vectrimport.Import(ctx, zipPath, userID, deps.Store, deps.Storage, settings)
+	deps.ImportVectr = func(ctx context.Context, zipPath string, userID int64, settings store.ServerSettings, room int64) (any, error) {
+		return vectrimport.Import(ctx, zipPath, userID, deps.Store, deps.Storage, settings, room)
 	}
 	deps.ImportZipline = func(ctx context.Context, z httpapi.ZiplineImport) (any, error) {
 		return zipline.ImportFrom(ctx, z.DatabaseURL, dbURL, zipline.Options{UploadsDir: z.UploadsDir,

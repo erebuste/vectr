@@ -93,8 +93,8 @@ func serve() error {
 	}
 	srv := &http.Server{
 		Handler: httpapi.New(httpapi.Deps{Store: users, Storage: st, Config: cfg, Thumbs: queue, Panel: panel, Jobs: jobRunner,
-			ImportVectr: func(ctx context.Context, zipPath string, userID int64, settings store.ServerSettings) (any, error) {
-				return vectrimport.Import(ctx, zipPath, userID, users, st, settings)
+			ImportVectr: func(ctx context.Context, zipPath string, userID int64, settings store.ServerSettings, room int64) (any, error) {
+				return vectrimport.Import(ctx, zipPath, userID, users, st, settings, room)
 			},
 			ImportZipline: func(ctx context.Context, z httpapi.ZiplineImport) (any, error) {
 				return zipline.ImportFrom(ctx, z.DatabaseURL, cfg.DatabaseURL, zipline.Options{UploadsDir: z.UploadsDir,

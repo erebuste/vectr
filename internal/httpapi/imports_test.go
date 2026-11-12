@@ -150,7 +150,7 @@ func TestImportZipNotSizeLimited(t *testing.T) {
 func TestImportVectrFailureDeletesZipAndKeepsPartial(t *testing.T) {
 	env := testutil.New(t, func(d *httpapi.Deps) {
 		d.Config.ChunkBytes = 1 << 20
-		d.ImportVectr = func(ctx context.Context, zipPath string, userID int64, _ store.ServerSettings) (any, error) {
+		d.ImportVectr = func(ctx context.Context, zipPath string, userID int64, _ store.ServerSettings, _ int64) (any, error) {
 			if _, err := os.Stat(zipPath); err != nil {
 				return nil, err
 			}
@@ -480,7 +480,7 @@ func TestImportCompleteAssociationFailure(t *testing.T) {
 	release := make(chan struct{})
 	env := testutil.New(t, func(d *httpapi.Deps) {
 		d.Config.ChunkBytes = 1 << 20
-		d.ImportVectr = func(ctx context.Context, zipPath string, userID int64, _ store.ServerSettings) (any, error) {
+		d.ImportVectr = func(ctx context.Context, zipPath string, userID int64, _ store.ServerSettings, _ int64) (any, error) {
 			<-release
 			if _, err := os.Stat(zipPath); err != nil {
 				return nil, jobs.SafeError("archive gone")
@@ -603,5 +603,34 @@ func TestZiplineImportFolderRecheckedInJob(t *testing.T) {
 	list := importJobs(t, a, env.URL+"/api/admin/imports")
 	if len(list) != 1 || list[0].State != "failed" || list[0].Error == nil || *list[0].Error != "The uploads folder must be inside "+root+"." {
 		t.Fatalf("jobs: %+v", list)
+	}
+}
+
+// The import may unpack into the free space minus the reserve, measured when the job runs.
+func TestImportVectrGetsFreeSpaceAsRoom(t *testing.T) {
+	room := make(chan int64, 1)
+	env := testutil.New(t, func(d *httpapi.Deps) {
+		d.FreeBytes = func(string) (int64, error) { return 3 << 30, nil }
+		d.ImportVectr = func(_ context.Context, _ string, _ int64, _ store.ServerSettings, r int64) (any, error) {
+			room <- r
+			return nil, nil
+		}
+	})
+	c := env.Login(t, "admin", "admin-password")
+	z := []byte("PK-not-really")
+	body, _ := json.Marshal(map[string]any{"filename": "x.zip", "size": len(z)})
+	status, b := importReq(t, c, "POST", env.URL+"/api/uploads", body, map[string]string{"X-Vectr-Purpose": "import"})
+	var m map[string]any
+	if status != 201 || json.Unmarshal(b, &m) != nil {
+		t.Fatalf("start: %d %s", status, b)
+	}
+	id := m["id"].(string)
+	importReq(t, c, "PUT", env.URL+"/api/uploads/"+id+"/0", z, nil)
+	if status, b := importReq(t, c, "POST", env.URL+"/api/uploads/"+id+"/complete", nil, nil); status != 202 {
+		t.Fatalf("complete: %d %s", status, b)
+	}
+	env.Jobs.Wait()
+	if got := <-room; got != 2<<30 {
+		t.Fatalf("room %d, want %d", got, 2<<30)
 	}
 }

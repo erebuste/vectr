@@ -43,7 +43,7 @@ type Deps struct {
 
 	// The panel's imports, run as jobs. cmd/vectr wires vectrimport.Import and zipline.ImportFrom
 	// (those packages import this one). nil: that import is unavailable.
-	ImportVectr   func(ctx context.Context, zipPath string, userID int64, settings store.ServerSettings) (any, error)
+	ImportVectr   func(ctx context.Context, zipPath string, userID int64, settings store.ServerSettings, room int64) (any, error)
 	ImportZipline func(ctx context.Context, z ZiplineImport) (any, error)
 	FreeBytes     func(dir string) (int64, error) // nil: the file system's free space; seam for tests
 

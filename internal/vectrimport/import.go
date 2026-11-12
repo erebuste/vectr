@@ -54,6 +54,7 @@ var (
 	errMetaTooBig    = jobs.SafeError("files.json is larger than the limit of 64 MiB.")
 	errTooManyFiles  = jobs.SafeError(fmt.Sprintf("The zip holds too many files (the limit is %d).", maxEntries))
 	errTooManyListed = jobs.SafeError(fmt.Sprintf("files.json lists too many files (the limit is %d).", maxEntries))
+	errNoSpace       = jobs.SafeError("There isn't enough free disk space to finish this import.")
 )
 
 var newZipReader = zip.NewReader // tests check it is not reached
@@ -187,9 +188,11 @@ func metaError(err error) error {
 
 // Import copies every listed file not skipped into userID's account under the server settings.
 // Skips are listed in the report; an error stops the run, and the report then covers the files
-// handled so far. It takes the Zipline import's lock: one import at a time.
+// handled so far. It takes the Zipline import's lock: one import at a time. room is how many
+// bytes the unpacked files may take in all; the run stops with errNoSpace before going past it,
+// since a small zip can unpack to far more than its own size.
 func Import(ctx context.Context, zipPath string, userID int64, st *store.Store, sg *storage.Storage,
-	settings store.ServerSettings) (rep Report, err error) {
+	settings store.ServerSettings, room int64) (rep Report, err error) {
 	rep.Skipped = []Skip{}
 	zf, err := os.Open(zipPath)
 	if err != nil {
@@ -255,7 +258,7 @@ func Import(ctx context.Context, zipPath string, userID int64, st *store.Store, 
 			return rep, metaError(err)
 		}
 		rep.Found++
-		skip, err := importOne(ctx, e, entries[e.Name], userID, st, sg, settings)
+		skip, err := importOne(ctx, e, entries[e.Name], userID, st, sg, settings, &room)
 		if err != nil {
 			return rep, fmt.Errorf("import %q: %w", e.Name, err)
 		}
@@ -296,7 +299,7 @@ func (r zipReader) Read(b []byte) (int, error) {
 
 // importOne copies one file (temp, then row, then rename, as uploads do) or returns why it is skipped.
 func importOne(ctx context.Context, e httpapi.ExportFile, zfs []*zip.File, userID int64, st *store.Store,
-	sg *storage.Storage, settings store.ServerSettings) (skip string, err error) {
+	sg *storage.Storage, settings store.ServerSettings, room *int64) (skip string, err error) {
 	now := time.Now()
 	switch {
 	case !httpapi.SafeFileName(e.Name) || len(e.Name) > 255:
@@ -333,15 +336,21 @@ func importOne(ctx context.Context, e httpapi.ExportFile, zfs []*zip.File, userI
 	} else if !errors.Is(err, store.ErrNotFound) {
 		return "", err
 	}
+	if zfs[0].UncompressedSize64 > uint64(max(*room, 0)) {
+		return "", errNoSpace
+	}
 	rc, err := zfs[0].Open()
 	if err != nil {
 		return "damaged in the zip", nil
 	}
 	// The declared size can lie: the copy stops at the limit, and archive/zip refuses bytes past it.
-	tmp, size, err := sg.SaveTemp(zipReader{rc}, settings.MaxUploadBytes)
+	limit := min(settings.MaxUploadBytes, *room)
+	tmp, size, err := sg.SaveTemp(zipReader{rc}, limit)
 	rc.Close()
 	var bad damaged
 	switch {
+	case errors.Is(err, storage.ErrTooBig) && limit < settings.MaxUploadBytes:
+		return "", errNoSpace
 	case errors.Is(err, storage.ErrTooBig):
 		return "larger than the upload limit", nil
 	case errors.As(err, &bad):
@@ -350,6 +359,7 @@ func importOne(ctx context.Context, e httpapi.ExportFile, zfs []*zip.File, userI
 		return "", err
 	}
 	defer os.Remove(tmp) // a no-op once renamed
+	*room -= size        // counted even if skipped below: the temp copy held the space meanwhile
 	// Detected, not taken from files.json: the zip is untrusted.
 	mt, err := httpapi.DetectMime(tmp, e.Name, settings.AssumeMime)
 	if err != nil {
