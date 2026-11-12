@@ -78,7 +78,7 @@ The first value that is set wins:
 
 The Upload page starts from the Manual defaults. Server default on Settings means "use step 4".
 
-HEIC and AVIF convert when they are single images. Tiled ones, which includes most phone photos, are stored as uploaded because the bundled ffmpeg decodes only their first tile.
+HEIC and AVIF convert, including tiled ones such as most phone photos: the image decodes those whole with libheif (`heif-dec`) before converting, since ffmpeg alone sees only their first tile. A build without `heif-dec` stores tiled images as uploaded.
 
 ## Uploaders
 

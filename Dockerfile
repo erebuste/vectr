@@ -17,7 +17,8 @@ RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /vectr ./cmd/vectr
 
 FROM alpine:3.23
 # mailcap provides /etc/mime.types; without it Go cannot map mov, mp4, zip ... to types.
-RUN apk add --no-cache ffmpeg ca-certificates tzdata mailcap su-exec \
+# libheif-tools provides heif-dec, which decodes tiled HEIC/AVIF (phone photos) whole for conversion.
+RUN apk add --no-cache ffmpeg libheif-tools ca-certificates tzdata mailcap su-exec \
 	&& addgroup -S -g 10001 vectr \
 	&& adduser -S -D -H -u 10001 -G vectr vectr
 COPY --from=build /vectr /usr/local/bin/vectr

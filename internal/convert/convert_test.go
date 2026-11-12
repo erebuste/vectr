@@ -3,8 +3,12 @@ package convert_test
 import (
 	"context"
 	"errors"
+	"image"
+	"image/jpeg"
 	"image/png"
+	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"testing"
 	"time"
@@ -91,12 +95,74 @@ func TestImageTimeout(t *testing.T) {
 	checkEmpty(t, dir)
 }
 
-// ffmpeg decodes only the first tile of a tiled HEIF/AVIF (how phones store photos): converting it
-// would silently crop the picture, so it is refused and the upload keeps the original.
+// ffmpeg decodes only the first tile of a tiled HEIF/AVIF (how phones store photos), so those go
+// through libheif's heif-dec: the whole 1024x768 picture, not one 512x512 tile.
 func TestImageTileGrid(t *testing.T) {
+	if _, err := exec.LookPath("heif-dec"); err != nil {
+		t.Skip("heif-dec is not installed")
+	}
+	for target, decode := range map[string]func(io.Reader) (image.Image, error){"png": png.Decode, "jpg": jpeg.Decode} {
+		dir := t.TempDir()
+		out, err := convert.Image(context.Background(), "testdata/grid.avif", dir, target)
+		if err != nil {
+			t.Fatalf("%s: %v", target, err)
+		}
+		f, err := os.Open(out)
+		if err != nil {
+			t.Fatal(err)
+		}
+		im, err := decode(f)
+		f.Close()
+		if err != nil {
+			t.Fatalf("%s: %v", target, err)
+		}
+		if im.Bounds().Dx() != 1024 || im.Bounds().Dy() != 768 {
+			t.Fatalf("%s: bounds %v, want 1024x768", target, im.Bounds())
+		}
+		os.Remove(out)
+		checkEmpty(t, dir) // no intermediate PNG left behind
+	}
+}
+
+// pathWith puts only ffprobe, ffmpeg and the given scripts on PATH.
+func pathWith(t *testing.T, scripts map[string]string) {
+	t.Helper()
+	bin := t.TempDir()
+	for _, name := range []string{"ffprobe", "ffmpeg"} {
+		real, err := exec.LookPath(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(real, filepath.Join(bin, name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for name, script := range scripts {
+		if err := os.WriteFile(filepath.Join(bin, name), []byte(script), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("PATH", bin)
+}
+
+// Without heif-dec a tiled image is refused rather than cropped; the upload keeps the original.
+func TestImageTileGridWithoutHeifDec(t *testing.T) {
+	pathWith(t, nil)
 	dir := t.TempDir()
-	if _, err := convert.Image(context.Background(), "testdata/grid.avif", dir, "png"); err == nil {
-		t.Fatal("no error")
+	if _, err := convert.Image(context.Background(), "testdata/grid.avif", dir, "png"); !errors.Is(err, exec.ErrNotFound) {
+		t.Fatalf("error = %v, want heif-dec not found", err)
 	}
 	checkEmpty(t, dir)
+}
+
+// heif-dec failing after writing part of its output leaves nothing behind, for every target.
+func TestImageTileGridHeifDecFails(t *testing.T) {
+	pathWith(t, map[string]string{"heif-dec": "#!/bin/sh\necho partial > \"$2\"\necho broken >&2\nexit 1\n"})
+	for _, target := range []string{"png", "webp"} {
+		dir := t.TempDir()
+		if _, err := convert.Image(context.Background(), "testdata/grid.avif", dir, target); err == nil {
+			t.Fatalf("%s: no error", target)
+		}
+		checkEmpty(t, dir)
+	}
 }
