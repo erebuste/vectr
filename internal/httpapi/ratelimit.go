@@ -133,10 +133,7 @@ func (s *server) allowUpload(w http.ResponseWriter, r *http.Request, st store.Ra
 // a name that doesn't exist (or a path that isn't a file link) consumes the miss budget; a
 // real link that is gone replies through linkGone. Viewers create no limiter entries.
 func (s *server) limitFileRoute(w http.ResponseWriter, r *http.Request, st store.RateLimitSettings) (http.ResponseWriter, bool) {
-	key := s.clientIP(r)
-	if ip, err := rateIP(key); err == nil {
-		key = ip.String()
-	}
+	key := s.clientKey(r)
 	if ok, wait := s.guessLimiter.check(key, st.GuessMax, time.Minute, false); !ok {
 		rateLimitReply(w, "requests", wait)
 		return w, false
@@ -181,3 +178,20 @@ func (w *missWriter) Write(p []byte) (int, error) {
 	}
 	return w.ResponseWriter.Write(p)
 }
+
+// limitKey is a client address as a limiter key: IPv4 as is, IPv6 as its /64, since one
+// subscriber usually holds a whole /64. Unparseable input stays as given.
+func limitKey(raw string) string {
+	ip, err := rateIP(raw)
+	if err != nil {
+		return raw
+	}
+	if ip.Is6() {
+		p, _ := ip.Prefix(64)
+		return p.String()
+	}
+	return ip.String()
+}
+
+// clientKey is limitKey of the request's client address.
+func (s *server) clientKey(r *http.Request) string { return limitKey(s.clientIP(r)) }

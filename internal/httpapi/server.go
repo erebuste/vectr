@@ -53,7 +53,8 @@ type Deps struct {
 
 type server struct {
 	Deps
-	throttle         *Throttle // sign-in
+	throttle         *Throttle // sign-in, keyed by username and client address
+	accountThrottle  *Throttle // sign-in, keyed by username only: softer (10 free, 5 min cap)
 	unlockThrottle   *Throttle // password-protected files
 	registerThrottle *Throttle // invite codes, keyed by client IP
 	uploadLimiter    *windowLimiter
@@ -92,6 +93,8 @@ func New(d Deps) http.Handler {
 		d.FreeBytes = freeBytes
 	}
 	s := &server{Deps: d, throttle: NewThrottle(d.Now), unlockThrottle: NewThrottle(d.Now), registerThrottle: NewThrottle(d.Now)}
+	s.accountThrottle = NewThrottle(d.Now)
+	s.accountThrottle.free, s.accountThrottle.max = 10, 5*time.Minute
 	if s.Jobs != nil {
 		s.Jobs.Register("export", s.buildExport)
 		s.Jobs.Register("import-vectr", s.runVectrImport)

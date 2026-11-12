@@ -377,3 +377,37 @@ func TestLoginFailuresLimitedPerIPAcrossUsernames(t *testing.T) {
 		t.Fatalf("after a minute: status %d", res.StatusCode)
 	}
 }
+
+func TestLoginThrottleGroupsIPv6By64(t *testing.T) {
+	_, loop, _ := net.ParseCIDR("127.0.0.0/8")
+	env := testutil.New(t, func(d *httpapi.Deps) { d.Config.TrustedProxies = []*net.IPNet{loop} })
+	for i := 0; i < 5; i++ {
+		if c := loginWithXFF(t, env, "2001:db8::"+string(rune('1'+i))); c != 401 {
+			t.Fatalf("attempt %d: %d", i, c)
+		}
+	}
+	if c := loginWithXFF(t, env, "2001:db8::abcd"); c != 429 {
+		t.Fatalf("same /64, new address: %d", c)
+	}
+	if c := loginWithXFF(t, env, "2001:db8:0:1::1"); c != 401 {
+		t.Fatalf("other /64 should be free: %d", c)
+	}
+}
+
+func TestLoginThrottlePerAccountAcrossIPs(t *testing.T) {
+	_, loop, _ := net.ParseCIDR("127.0.0.0/8")
+	env := testutil.New(t, func(d *httpapi.Deps) { d.Config.TrustedProxies = []*net.IPNet{loop} })
+	for i := 0; i < 10; i++ {
+		if c := loginWithXFF(t, env, "198.51.100."+string(rune('1'+i))); c != 401 {
+			t.Fatalf("attempt %d: %d", i, c)
+		}
+	}
+	if c := loginWithXFF(t, env, "203.0.113.50"); c != 429 {
+		t.Fatalf("new address, same account: %d", c)
+	}
+	env.Clock.Advance(61 * time.Second) // the account lock is short, so the owner is not locked out for long
+	res := postJSON(t, env.Client, env.URL+"/api/login", `{"username":"admin","password":"admin-password"}`)
+	if res.StatusCode != 200 {
+		t.Fatalf("owner after the lock: %d", res.StatusCode)
+	}
+}

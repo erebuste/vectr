@@ -221,22 +221,30 @@ func (s *server) login(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusUnauthorized, "Wrong username or password.")
 		return
 	}
-	ip := s.clientIP(r)
+	ip := s.clientKey(r)
 	// Checked first and counted only on failure, so guesses across many usernames create no
 	// per-username throttle entries once this IP is over the limit.
 	if ok, wait := s.loginLimiter.check(ip, loginFailMax, time.Minute, false); !ok {
 		tooMany(w, wait)
 		return
 	}
-	key := in.Username + "|" + ip
-	wait, ok := s.throttle.Begin(key)
+	// The account throttle catches guesses spread over many addresses; the per-address key
+	// locks a single guesser sooner and for longer.
+	wait, ok := s.accountThrottle.Begin(in.Username)
 	if !ok {
+		tooMany(w, wait)
+		return
+	}
+	key := in.Username + "|" + ip
+	if wait, ok = s.throttle.Begin(key); !ok {
+		s.accountThrottle.Cancel(in.Username)
 		tooMany(w, wait)
 		return
 	}
 	release, ok := s.hashSlot(r)
 	if !ok {
 		s.throttle.Cancel(key)
+		s.accountThrottle.Cancel(in.Username)
 		writeError(w, http.StatusTooManyRequests, hashBusy)
 		return
 	}
@@ -244,6 +252,7 @@ func (s *server) login(w http.ResponseWriter, r *http.Request) {
 	success := false
 	defer func() {
 		s.throttle.Done(key, success)
+		s.accountThrottle.Done(in.Username, success)
 		if !success {
 			s.loginLimiter.Allow(ip, loginFailMax, time.Minute)
 		}
@@ -293,7 +302,7 @@ func (s *server) register(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "Password must be at least 8 characters.")
 		return
 	}
-	key := s.clientIP(r)
+	key := s.clientKey(r)
 	wait, ok := s.registerThrottle.Begin(key)
 	if !ok {
 		tooMany(w, wait)

@@ -27,11 +27,13 @@ type Throttle struct {
 	now     func() time.Time
 	mu      sync.Mutex
 	m       map[string]*attempt
-	maxKeys int // new keys are refused while this many are tracked
+	maxKeys int           // new keys are refused while this many are tracked
+	free    int           // failures allowed before the first lock
+	max     time.Duration // longest lock
 }
 
 func NewThrottle(now func() time.Time) *Throttle {
-	return &Throttle{now: now, m: map[string]*attempt{}, maxKeys: throttleKeys}
+	return &Throttle{now: now, m: map[string]*attempt{}, maxKeys: throttleKeys, free: throttleFree, max: throttleMax}
 }
 
 // Begin reserves an attempt. If it returns ok=false the caller must refuse, and wait is how long
@@ -52,7 +54,7 @@ func (t *Throttle) Begin(key string) (wait time.Duration, ok bool) {
 	}
 	// Before the first lock, failures plus attempts in flight may not exceed the free count;
 	// afterwards one attempt at a time.
-	if (a.fails < throttleFree && a.fails+a.inflight >= throttleFree) || (a.fails >= throttleFree && a.inflight > 0) {
+	if (a.fails < t.free && a.fails+a.inflight >= t.free) || (a.fails >= t.free && a.inflight > 0) {
 		return throttleBase, false
 	}
 	a.inflight++
@@ -82,9 +84,9 @@ func (t *Throttle) finish(key string, success, count bool) {
 		case count:
 			a.fails++
 			a.lastFail = now
-			if a.fails >= throttleFree {
-				d := throttleMax
-				if shift := a.fails - throttleFree; shift < 5 && throttleBase<<shift < throttleMax {
+			if a.fails >= t.free {
+				d := t.max
+				if shift := a.fails - t.free; shift < 5 && throttleBase<<shift < t.max {
 					d = throttleBase << shift
 				}
 				a.lockedUntil = now.Add(d)
@@ -93,7 +95,7 @@ func (t *Throttle) finish(key string, success, count bool) {
 	}
 	// Sweep keys idle for longer than the longest lock.
 	for k, a := range t.m {
-		if a.inflight == 0 && now.Sub(a.lockedUntil) > throttleMax && now.Sub(a.lastFail) > throttleMax {
+		if a.inflight == 0 && now.Sub(a.lockedUntil) > t.max && now.Sub(a.lastFail) > t.max {
 			delete(t.m, k)
 		}
 	}

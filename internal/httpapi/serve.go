@@ -231,7 +231,7 @@ func (s *server) unlockFile(w http.ResponseWriter, r *http.Request, name, route 
 		http.Redirect(w, r, path, http.StatusSeeOther)
 		return
 	}
-	key := f.Name + "|" + s.clientIP(r)
+	key := f.Name + "|" + s.clientKey(r)
 	wait, ok := s.unlockThrottle.Begin(key)
 	if !ok {
 		s.renderPassword(w, http.StatusTooManyRequests,

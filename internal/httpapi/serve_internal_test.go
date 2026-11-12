@@ -21,3 +21,14 @@ func TestContentDisposition(t *testing.T) {
 		t.Fatalf("empty name -> %q, want inline", got)
 	}
 }
+
+func TestLimitKeyGroupsIPv6(t *testing.T) {
+	for in, want := range map[string]string{
+		"2001:db8::1": "2001:db8::/64", "2001:db8::ffff:1": "2001:db8::/64", "fe80::1%eth0": "fe80::/64",
+		"::ffff:192.0.2.1": "192.0.2.1", "192.0.2.1": "192.0.2.1", "junk": "junk",
+	} {
+		if got := limitKey(in); got != want {
+			t.Errorf("limitKey(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
