@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"hash/crc32"
+	"io"
 	"io/fs"
 	"net/http"
 	"os"
@@ -434,5 +435,36 @@ func TestVectrImportDirectoryCheckedBeforeOpening(t *testing.T) {
 				t.Fatal(err)
 			}
 		})
+	}
+}
+
+// archive/zip reads directory headers until a non-header, whatever the end record declares (it
+// compares only the count modulo 65536). 131072 headers declared as 0 entries and 0 bytes must be
+// counted for real and refused before zip.NewReader allocates them.
+func TestVectrImportCountsRealDirectoryHeaders(t *testing.T) {
+	defer func(orig func(io.ReaderAt, int64) (*zip.Reader, error)) { *vectrimport.NewZipReader = orig }(*vectrimport.NewZipReader)
+	*vectrimport.NewZipReader = func(io.ReaderAt, int64) (*zip.Reader, error) {
+		t.Error("zip.NewReader ran")
+		return nil, zip.ErrFormat
+	}
+	le := binary.LittleEndian
+	const n = 131072
+	dir := make([]byte, 0, n*47+22)
+	h := make([]byte, 47)
+	le.PutUint32(h, 0x02014b50)
+	le.PutUint16(h[28:], 1) // a 1-byte name
+	h[46] = 'x'
+	for range n {
+		dir = append(dir, h...)
+	}
+	end := make([]byte, 22)
+	copy(end, "PK\x05\x06")
+	le.PutUint32(end[16:], 0) // directory at offset 0, declared 0 entries of 0 bytes
+	path := filepath.Join(t.TempDir(), "many.zip")
+	if err := os.WriteFile(path, append(dir, end...), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := importErr(t, path); err.Error() != "The zip holds too many files (the limit is 100000)." {
+		t.Fatal(err)
 	}
 }

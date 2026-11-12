@@ -5,12 +5,14 @@ package vectrimport
 
 import (
 	"archive/zip"
+	"bufio"
 	"context"
 	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"strings"
 	"time"
@@ -54,6 +56,8 @@ var (
 	errTooManyListed = jobs.SafeError(fmt.Sprintf("files.json lists too many files (the limit is %d).", maxEntries))
 )
 
+var newZipReader = zip.NewReader // tests check it is not reached
+
 // checkDirectory reads the zip's end records (finding them as archive/zip does: the last end
 // signature whose comment fits) and refuses a directory of more than maxEntries+1 entries or
 // maxDirectory bytes. Anything it cannot read is left for zip.NewReader to refuse.
@@ -75,11 +79,11 @@ func checkDirectory(r io.ReaderAt, size int64) error {
 		return errNotExport
 	}
 	end := tail[at:]
-	entries, dirSize := uint64(le.Uint16(end[10:])), uint64(le.Uint32(end[12:]))
+	entries, dirSize, dirOffset := uint64(le.Uint16(end[10:])), uint64(le.Uint32(end[12:])), uint64(le.Uint32(end[16:]))
 	// ZIP64, as archive/zip reads it: the locator just before the end record points at the
-	// ZIP64 end record, which holds the real count and size.
+	// ZIP64 end record, which holds the real count, size and offset.
 	endOffset := size - int64(len(tail)) + int64(at)
-	if (entries == 0xffff || dirSize == 0xffff || le.Uint32(end[16:]) == 0xffffffff) && endOffset >= loc64Len {
+	if (entries == 0xffff || dirSize == 0xffff || dirOffset == 0xffffffff) && endOffset >= loc64Len {
 		loc := make([]byte, loc64Len)
 		if _, err := r.ReadAt(loc, endOffset-loc64Len); err == nil && string(loc[:4]) == "PK\x06\x07" &&
 			le.Uint32(loc[4:]) == 0 && le.Uint32(loc[16:]) == 1 {
@@ -91,13 +95,54 @@ func checkDirectory(r io.ReaderAt, size int64) error {
 			if _, err := r.ReadAt(rec, int64(off)); err != nil || string(rec[:4]) != "PK\x06\x06" {
 				return errNotExport
 			}
-			entries, dirSize = le.Uint64(rec[32:]), le.Uint64(rec[40:])
+			entries, dirSize, dirOffset = le.Uint64(rec[32:]), le.Uint64(rec[40:]), le.Uint64(rec[48:])
+			endOffset = int64(off)
 		}
 	}
 	if entries > maxEntries+1 || dirSize > maxDirectory {
 		return errTooManyFiles
 	}
-	return nil
+	// The declared values are not what archive/zip trusts: it reads headers from the directory
+	// start until one does not parse. Find that start as it does, then count the real headers.
+	if dirSize > math.MaxInt64 || dirOffset > math.MaxInt64 {
+		return errNotExport
+	}
+	base := endOffset - int64(dirSize) - int64(dirOffset)
+	if o := base + int64(dirOffset); o < 0 || o >= size {
+		return errNotExport
+	}
+	if base > 0 { // archive/zip prefers a base of 0 when a header parses there
+		if _, ok := dirHeader(bufio.NewReader(io.NewSectionReader(r, int64(dirOffset), size-int64(dirOffset)))); ok {
+			base = 0
+		}
+	}
+	start := base + int64(dirOffset)
+	br := bufio.NewReader(io.NewSectionReader(r, start, size-start))
+	var count, read int64
+	for {
+		n, ok := dirHeader(br)
+		if !ok {
+			return nil
+		}
+		if count, read = count+1, read+n; count > maxEntries+1 || read > maxDirectory {
+			return errTooManyFiles
+		}
+	}
+}
+
+// dirHeader reads one central directory header (the fixed 46 bytes, then the name, extra field
+// and comment) and returns its length; false at anything else, where archive/zip stops too.
+func dirHeader(r *bufio.Reader) (int64, bool) {
+	var h [46]byte
+	if _, err := io.ReadFull(r, h[:]); err != nil || binary.LittleEndian.Uint32(h[:]) != 0x02014b50 {
+		return 0, false
+	}
+	le := binary.LittleEndian
+	rest := int(le.Uint16(h[28:])) + int(le.Uint16(h[30:])) + int(le.Uint16(h[32:]))
+	if n, _ := r.Discard(rest); n != rest {
+		return 0, false
+	}
+	return int64(46 + rest), true
 }
 
 // metaReader reads files.json, telling a read past metaLimit and a damaged zip entry apart from EOF.
@@ -148,7 +193,7 @@ func Import(ctx context.Context, zipPath string, userID int64, st *store.Store, 
 	if err := checkDirectory(zf, info.Size()); err != nil {
 		return rep, err
 	}
-	zr, err := zip.NewReader(zf, info.Size())
+	zr, err := newZipReader(zf, info.Size())
 	if errors.Is(err, zip.ErrInsecurePath) { // the reader is still valid, and entry names are never paths
 		err = nil
 	}
