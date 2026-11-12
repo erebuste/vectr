@@ -185,9 +185,16 @@ func TestImageTileGridHeifDecFails(t *testing.T) {
 	}
 }
 
-// hugePNG is a valid-looking grayscale PNG header for w×h pixels with one row of data: the
+// hugePNG is a valid-looking 1-bit grayscale PNG header for w×h pixels with one row of data: the
 // probe reads the size without decoding the image.
 func hugePNG(t *testing.T, w, h uint32) string {
+	t.Helper()
+	return writePNG(t, w, h, 1, 0, 1+(w+7)/8)
+}
+
+// writePNG writes a PNG of w×h at the given bit depth and colour type holding one row of
+// rowBytes (filter byte included) of zeros.
+func writePNG(t *testing.T, w, h uint32, depth, colorType byte, rowBytes uint32) string {
 	t.Helper()
 	chunk := func(typ string, data []byte) []byte {
 		b := binary.BigEndian.AppendUint32(nil, uint32(len(data)))
@@ -195,10 +202,10 @@ func hugePNG(t *testing.T, w, h uint32) string {
 		return binary.BigEndian.AppendUint32(b, crc32.ChecksumIEEE(append([]byte(typ), data...)))
 	}
 	ihdr := binary.BigEndian.AppendUint32(binary.BigEndian.AppendUint32(nil, w), h)
-	ihdr = append(ihdr, 1, 0, 0, 0, 0) // bit depth 1, grayscale
+	ihdr = append(ihdr, depth, colorType, 0, 0, 0)
 	var z bytes.Buffer
 	zw := zlib.NewWriter(&z)
-	zw.Write(make([]byte, 1+(w+7)/8))
+	zw.Write(make([]byte, rowBytes))
 	zw.Close()
 	b := append([]byte("\x89PNG\r\n\x1a\n"), chunk("IHDR", ihdr)...)
 	b = append(append(b, chunk("IDAT", z.Bytes())...), chunk("IEND", nil)...)
@@ -215,6 +222,19 @@ func TestImageRefusesHugeImages(t *testing.T) {
 	_, err := convert.Image(context.Background(), hugePNG(t, 20000, 10000), dir, "jpg")
 	if err == nil || !strings.Contains(err.Error(), "megapixels") {
 		t.Fatalf("err %v, want a size refusal", err)
+	}
+	checkEmpty(t, dir)
+}
+
+// Without a pixel limit ffprobe allocates a whole 20000×10000 RGBA16 frame (1.6 GB) to probe
+// this file. With -max_pixels its decoder refuses first, the size comes back unknown, and
+// the conversion fails closed.
+func TestImageProbeDoesNotDecodeHugeImages(t *testing.T) {
+	dir := t.TempDir()
+	path := writePNG(t, 20000, 10000, 16, 6, 1+20000*8)
+	_, err := convert.Image(context.Background(), path, dir, "jpg")
+	if err == nil || !strings.Contains(err.Error(), "size could not be read") {
+		t.Fatalf("err %v, want the probe's pixel limit to refuse it", err)
 	}
 	checkEmpty(t, dir)
 }
