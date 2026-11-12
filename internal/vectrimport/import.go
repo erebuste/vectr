@@ -103,35 +103,46 @@ func checkDirectory(r io.ReaderAt, size int64) error {
 		return errTooManyFiles
 	}
 	// The declared values are not what archive/zip trusts: it reads headers from the directory
-	// start until one does not parse. Find that start as it does, then count the real headers.
+	// start until one does not parse. That start is the declared offset, or the offset shifted by
+	// the bytes before the zip (archive/zip picks by rules this check does not copy), so count the
+	// real headers from both; either over the limit is refused.
 	if dirSize > math.MaxInt64 || dirOffset > math.MaxInt64 {
 		return errNotExport
 	}
 	base := endOffset - int64(dirSize) - int64(dirOffset)
-	if o := base + int64(dirOffset); o < 0 || o >= size {
-		return errNotExport
-	}
-	if base > 0 { // archive/zip prefers a base of 0 when a header parses there
-		if _, ok := dirHeader(bufio.NewReader(io.NewSectionReader(r, int64(dirOffset), size-int64(dirOffset)))); ok {
-			base = 0
+	for _, start := range []int64{int64(dirOffset), base + int64(dirOffset)} {
+		if start < 0 || start >= size {
+			continue // archive/zip cannot start there either
+		}
+		if !fewHeaders(r, start, size) {
+			return errTooManyFiles
+		}
+		if base == 0 {
+			break // one start
 		}
 	}
-	start := base + int64(dirOffset)
+	return nil
+}
+
+// fewHeaders walks the directory headers from start in constant memory and reports whether
+// they stay within maxEntries+1 headers and maxDirectory bytes.
+func fewHeaders(r io.ReaderAt, start, size int64) bool {
 	br := bufio.NewReader(io.NewSectionReader(r, start, size-start))
 	var count, read int64
 	for {
 		n, ok := dirHeader(br)
 		if !ok {
-			return nil
+			return true
 		}
 		if count, read = count+1, read+n; count > maxEntries+1 || read > maxDirectory {
-			return errTooManyFiles
+			return false
 		}
 	}
 }
 
-// dirHeader reads one central directory header (the fixed 46 bytes, then the name, extra field
-// and comment) and returns its length; false at anything else, where archive/zip stops too.
+// dirHeader reads one directory header's framing (the fixed 46 bytes, then the name, extra field
+// and comment) and returns its length; false at anything else. It accepts more than archive/zip
+// does, so it counts at least the headers archive/zip would read.
 func dirHeader(r *bufio.Reader) (int64, bool) {
 	var h [46]byte
 	if _, err := io.ReadFull(r, h[:]); err != nil || binary.LittleEndian.Uint32(h[:]) != 0x02014b50 {

@@ -468,3 +468,40 @@ func TestVectrImportCountsRealDirectoryHeaders(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// The reviewer's bypass: at offset 0 a header that frames correctly but whose ZIP64 extra is
+// malformed, then padding; the real directory starts at 64. The end record says 0 entries at
+// offset 0 with the real directory length, so archive/zip rejects the header at 0 and falls back
+// to base 64, where it reads all 131072 headers. Both starts must be bounded.
+func TestVectrImportBoundsBothDirectoryStarts(t *testing.T) {
+	defer func(orig func(io.ReaderAt, int64) (*zip.Reader, error)) { *vectrimport.NewZipReader = orig }(*vectrimport.NewZipReader)
+	*vectrimport.NewZipReader = func(io.ReaderAt, int64) (*zip.Reader, error) {
+		t.Error("zip.NewReader ran")
+		return nil, zip.ErrFormat
+	}
+	le := binary.LittleEndian
+	prefix := make([]byte, 64)
+	le.PutUint32(prefix, 0x02014b50)
+	le.PutUint32(prefix[24:], 0xffffffff) // uncompressed size in the ZIP64 extra...
+	le.PutUint16(prefix[30:], 4)          // ...which is empty: tag 1, size 0
+	le.PutUint16(prefix[46:], 1)
+	const n = 131072
+	dir := make([]byte, 0, n*47)
+	h := make([]byte, 47)
+	le.PutUint32(h, 0x02014b50)
+	le.PutUint16(h[28:], 1)
+	h[46] = 'x'
+	for range n {
+		dir = append(dir, h...)
+	}
+	end := make([]byte, 22)
+	copy(end, "PK\x05\x06")
+	le.PutUint32(end[12:], uint32(len(dir)))
+	path := filepath.Join(t.TempDir(), "prefixed.zip")
+	if err := os.WriteFile(path, slices.Concat(prefix, dir, end), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := importErr(t, path); err.Error() != "The zip holds too many files (the limit is 100000)." {
+		t.Fatal(err)
+	}
+}
