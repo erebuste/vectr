@@ -15,8 +15,15 @@ import { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle }
 import { Field, FieldError, FieldGroup, FieldLabel } from "@/components/ui/field"
 import { Input } from "@/components/ui/input"
 import { Skeleton } from "@/components/ui/skeleton"
-import { ApiError, api, type Session } from "@/lib/api"
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
+import { api, type Session } from "@/lib/api"
 import { formatBytes } from "@/lib/format"
+import { errorText } from "@/lib/settings"
+import { Domains } from "@/pages/admin/Domains"
+import { FilesSettings } from "@/pages/admin/FilesSettings"
+import { Imports } from "@/pages/admin/Imports"
+import { RateLimit } from "@/pages/admin/RateLimit"
+import { ServerActions } from "@/pages/admin/ServerActions"
 
 type PanelUser = {
   id: number
@@ -33,27 +40,6 @@ type Invite = {
   usedBy: string | null
   usedAt: string | null
   createdAt: string
-}
-
-function errorText(err: unknown): string {
-  if (err instanceof ApiError) return err.message
-  if (err instanceof Error) return err.message
-  return "Something went wrong."
-}
-
-function bytesToGb(bytes: number): string {
-  const rounded = Math.round((bytes / 1024 ** 3) * 1e6) / 1e6
-  return String(rounded)
-}
-
-function gbToBytes(text: string): number | null {
-  const raw = text.trim()
-  if (!/^\d+(\.\d+)?$/.test(raw)) return null
-  const gb = Number(raw)
-  if (!Number.isFinite(gb) || gb <= 0) return null
-  const bytes = Math.round(gb * 1024 ** 3)
-  if (!Number.isSafeInteger(bytes) || bytes < 1) return null
-  return bytes
 }
 
 function when(value: string | null): string {
@@ -158,45 +144,25 @@ function DeleteUser({
 export function Admin({ session }: { session: Session }) {
   const [users, setUsers] = useState<PanelUser[]>([])
   const [invites, setInvites] = useState<Invite[]>([])
-  const [linkBaseUrl, setLinkBaseUrl] = useState("")
-  const [maxGb, setMaxGb] = useState("")
   const [hours, setHours] = useState("")
   const [ready, setReady] = useState(false)
   const [usersError, setUsersError] = useState("")
   const [inviteError, setInviteError] = useState("")
-  const [domainError, setDomainError] = useState("")
-  const [sizeError, setSizeError] = useState("")
-  const [settingsError, setSettingsError] = useState("")
-  const [settingsNote, setSettingsNote] = useState("")
   const [invitePending, setInvitePending] = useState(false)
-  const [settingsPending, setSettingsPending] = useState(false)
 
   useEffect(() => {
     let gone = false
-    Promise.allSettled([
-      api<PanelUser[]>("GET", "/api/admin/users"),
-      api<Invite[]>("GET", "/api/admin/invites"),
-      api<{ maxUploadBytes: number }>("GET", "/api/admin/settings"),
-      api<{ origin: string; isPrimary: boolean }[]>("GET", "/api/admin/domains"),
-    ]).then((results) => {
-      if (gone) return
-      const [usersResult, invitesResult, settingsResult, domainsResult] = results
-      if (usersResult.status === "fulfilled") setUsers(usersResult.value)
-      else setUsersError(errorText(usersResult.reason))
-      if (invitesResult.status === "fulfilled") setInvites(invitesResult.value)
-      else setInviteError(errorText(invitesResult.reason))
-      if (settingsResult.status === "fulfilled") {
-        setMaxGb(bytesToGb(settingsResult.value.maxUploadBytes))
-      } else {
-        setSettingsError(errorText(settingsResult.reason))
-      }
-      if (domainsResult.status === "fulfilled") {
-        setLinkBaseUrl(domainsResult.value.find((domain) => domain.isPrimary)?.origin ?? "")
-      } else {
-        setDomainError(errorText(domainsResult.reason))
-      }
-      setReady(true)
-    })
+    Promise.allSettled([api<PanelUser[]>("GET", "/api/admin/users"), api<Invite[]>("GET", "/api/admin/invites")]).then(
+      (results) => {
+        if (gone) return
+        const [usersResult, invitesResult] = results
+        if (usersResult.status === "fulfilled") setUsers(usersResult.value)
+        else setUsersError(errorText(usersResult.reason))
+        if (invitesResult.status === "fulfilled") setInvites(invitesResult.value)
+        else setInviteError(errorText(invitesResult.reason))
+        setReady(true)
+      },
+    )
     return () => {
       gone = true
     }
@@ -257,35 +223,21 @@ export function Admin({ session }: { session: Session }) {
     }
   }
 
-  async function saveSettings(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault()
-    setSizeError("")
-    setSettingsError("")
-    setSettingsNote("")
-    const bytes = gbToBytes(maxGb)
-    if (bytes === null) {
-      setSizeError("Enter a size in GB, such as 1 or 1.5.")
-      return
-    }
-    setSettingsPending(true)
-    try {
-      await api("PUT", "/api/admin/settings", { maxUploadBytes: bytes })
-      setMaxGb(bytesToGb(bytes))
-      setSettingsNote("Saved.")
-    } catch (err) {
-      const message = errorText(err)
-      const lower = message.toLowerCase()
-      if (lower.includes("upload") || lower.includes("byte")) setSizeError(message)
-      else setSettingsError(message)
-    } finally {
-      setSettingsPending(false)
-    }
-  }
-
   if (!ready) return <Skeleton className="h-80 w-full" />
 
   return (
     <div className="mx-auto flex max-w-5xl flex-col gap-6">
+      <Tabs defaultValue="users" className="gap-6">
+        <TabsList className="h-auto max-w-full flex-wrap justify-start">
+          <TabsTrigger value="users">Users</TabsTrigger>
+          <TabsTrigger value="invites">Invites</TabsTrigger>
+          <TabsTrigger value="files">Files</TabsTrigger>
+          <TabsTrigger value="domains">Domains</TabsTrigger>
+          <TabsTrigger value="rate-limit">Rate limit</TabsTrigger>
+          <TabsTrigger value="actions">Actions</TabsTrigger>
+          <TabsTrigger value="imports">Imports</TabsTrigger>
+        </TabsList>
+        <TabsContent value="users">
       <Card>
         <CardHeader>
           <CardTitle>Users</CardTitle>
@@ -342,6 +294,8 @@ export function Admin({ session }: { session: Session }) {
           </table>
         </CardContent>
       </Card>
+        </TabsContent>
+        <TabsContent value="invites">
       <Card>
         <CardHeader>
           <CardTitle>Invites</CardTitle>
@@ -349,6 +303,7 @@ export function Admin({ session }: { session: Session }) {
         </CardHeader>
         <form onSubmit={createInvite} className="contents">
           <CardContent className="flex flex-col gap-4">
+            <FieldGroup>
             <Field data-invalid={inviteError !== "" || undefined}>
               <FieldLabel htmlFor="invite-hours">Expiry in hours</FieldLabel>
               <Input
@@ -360,6 +315,7 @@ export function Admin({ session }: { session: Session }) {
               />
               <FieldError>{inviteError}</FieldError>
             </Field>
+            </FieldGroup>
             <div className="overflow-x-auto">
               <table className="w-full text-sm">
                 <thead>
@@ -399,49 +355,23 @@ export function Admin({ session }: { session: Session }) {
           </CardFooter>
         </form>
       </Card>
-      <Card>
-        <CardHeader>
-          <CardTitle>Settings</CardTitle>
-          <CardDescription>The primary domain is used when a user has no domain preference.</CardDescription>
-        </CardHeader>
-        <form onSubmit={saveSettings} className="contents">
-          <CardContent>
-            <FieldGroup>
-              <Field data-invalid={domainError !== "" || undefined}>
-                <FieldLabel htmlFor="link-domain">Primary link domain</FieldLabel>
-                <Input
-                  id="link-domain"
-                  value={linkBaseUrl}
-                  readOnly
-                />
-                <FieldError>{domainError}</FieldError>
-              </Field>
-              <Field data-invalid={sizeError !== "" || undefined}>
-                <FieldLabel htmlFor="max-upload">Maximum upload size (GB)</FieldLabel>
-                <Input
-                  id="max-upload"
-                  inputMode="decimal"
-                  value={maxGb}
-                  onChange={(event) => setMaxGb(event.target.value)}
-                  required
-                />
-                <FieldError>{sizeError}</FieldError>
-              </Field>
-            </FieldGroup>
-          </CardContent>
-          <CardFooter className="flex flex-col items-start gap-3">
-            {settingsError !== "" ? (
-              <Alert variant="destructive">
-                <AlertDescription>{settingsError}</AlertDescription>
-              </Alert>
-            ) : null}
-            <Button type="submit" disabled={settingsPending}>
-              Save settings
-            </Button>
-            {settingsNote !== "" ? <p>{settingsNote}</p> : null}
-          </CardFooter>
-        </form>
-      </Card>
+        </TabsContent>
+        <TabsContent value="files">
+          <FilesSettings />
+        </TabsContent>
+        <TabsContent value="domains">
+          <Domains />
+        </TabsContent>
+        <TabsContent value="rate-limit">
+          <RateLimit />
+        </TabsContent>
+        <TabsContent value="actions">
+          <ServerActions />
+        </TabsContent>
+        <TabsContent value="imports">
+          <Imports />
+        </TabsContent>
+      </Tabs>
     </div>
   )
 }
