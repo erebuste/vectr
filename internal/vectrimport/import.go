@@ -6,6 +6,7 @@ package vectrimport
 import (
 	"archive/zip"
 	"context"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -40,6 +41,8 @@ const (
 	metaLimit  = 64 << 20
 	maxEntries = 100_000 // zip entries besides files.json, and files.json records
 	maxListed  = 1000    // skipped files listed in the report
+	// The zip's central directory: about 50 bytes plus the name per entry, so maxEntries fit easily.
+	maxDirectory = 64 << 20
 )
 
 var (
@@ -50,6 +53,52 @@ var (
 	errTooManyFiles  = jobs.SafeError(fmt.Sprintf("The zip holds too many files (the limit is %d).", maxEntries))
 	errTooManyListed = jobs.SafeError(fmt.Sprintf("files.json lists too many files (the limit is %d).", maxEntries))
 )
+
+// checkDirectory reads the zip's end records (finding them as archive/zip does: the last end
+// signature whose comment fits) and refuses a directory of more than maxEntries+1 entries or
+// maxDirectory bytes. Anything it cannot read is left for zip.NewReader to refuse.
+func checkDirectory(r io.ReaderAt, size int64) error {
+	const endLen, loc64Len, end64Len = 22, 20, 56
+	tail := make([]byte, min(size, 65535+endLen))
+	if _, err := r.ReadAt(tail, size-int64(len(tail))); err != nil {
+		return errNotExport
+	}
+	le := binary.LittleEndian
+	at := -1
+	for i := len(tail) - endLen; i >= 0; i-- {
+		if string(tail[i:i+4]) == "PK\x05\x06" && i+endLen+int(le.Uint16(tail[i+20:])) <= len(tail) {
+			at = i
+			break
+		}
+	}
+	if at < 0 {
+		return errNotExport
+	}
+	end := tail[at:]
+	entries, dirSize := uint64(le.Uint16(end[10:])), uint64(le.Uint32(end[12:]))
+	// ZIP64, as archive/zip reads it: the locator just before the end record points at the
+	// ZIP64 end record, which holds the real count and size.
+	endOffset := size - int64(len(tail)) + int64(at)
+	if (entries == 0xffff || dirSize == 0xffff || le.Uint32(end[16:]) == 0xffffffff) && endOffset >= loc64Len {
+		loc := make([]byte, loc64Len)
+		if _, err := r.ReadAt(loc, endOffset-loc64Len); err == nil && string(loc[:4]) == "PK\x06\x07" &&
+			le.Uint32(loc[4:]) == 0 && le.Uint32(loc[16:]) == 1 {
+			rec := make([]byte, end64Len)
+			off := le.Uint64(loc[8:])
+			if off > uint64(size) {
+				return errNotExport
+			}
+			if _, err := r.ReadAt(rec, int64(off)); err != nil || string(rec[:4]) != "PK\x06\x06" {
+				return errNotExport
+			}
+			entries, dirSize = le.Uint64(rec[32:]), le.Uint64(rec[40:])
+		}
+	}
+	if entries > maxEntries+1 || dirSize > maxDirectory {
+		return errTooManyFiles
+	}
+	return nil
+}
 
 // metaReader reads files.json, telling a read past metaLimit and a damaged zip entry apart from EOF.
 type metaReader struct {
@@ -86,14 +135,26 @@ func metaError(err error) error {
 func Import(ctx context.Context, zipPath string, userID int64, st *store.Store, sg *storage.Storage,
 	settings store.ServerSettings) (rep Report, err error) {
 	rep.Skipped = []Skip{}
-	zr, err := zip.OpenReader(zipPath)
+	zf, err := os.Open(zipPath)
+	if err != nil {
+		return rep, err
+	}
+	defer zf.Close()
+	info, err := zf.Stat()
+	if err != nil {
+		return rep, err
+	}
+	// zip.NewReader allocates every directory entry it is told of: check the count first.
+	if err := checkDirectory(zf, info.Size()); err != nil {
+		return rep, err
+	}
+	zr, err := zip.NewReader(zf, info.Size())
 	if errors.Is(err, zip.ErrInsecurePath) { // the reader is still valid, and entry names are never paths
 		err = nil
 	}
 	if err != nil {
 		return rep, errNotExport
 	}
-	defer zr.Close()
 	if len(zr.File) > maxEntries+1 {
 		return rep, errTooManyFiles
 	}

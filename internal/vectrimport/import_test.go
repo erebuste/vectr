@@ -4,6 +4,7 @@ import (
 	"archive/zip"
 	"bytes"
 	"context"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -13,6 +14,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -388,4 +390,49 @@ func TestVectrImportBadMetadata(t *testing.T) {
 			t.Fatal(err)
 		}
 	})
+}
+
+// zip64Directory is an empty zip whose ZIP64 end record declares entries and a directory of
+// dirSize bytes, without the directory: only reading the end records can refuse it.
+func zip64Directory(t *testing.T, entries, dirSize uint64) string {
+	t.Helper()
+	le := binary.LittleEndian
+	rec := make([]byte, 56)
+	copy(rec, "PK\x06\x06")
+	le.PutUint64(rec[4:], 44)
+	le.PutUint16(rec[12:], 45)
+	le.PutUint16(rec[14:], 45)
+	le.PutUint64(rec[24:], entries)
+	le.PutUint64(rec[32:], entries)
+	le.PutUint64(rec[40:], dirSize)
+	loc := make([]byte, 20)
+	copy(loc, "PK\x06\x07")
+	le.PutUint64(loc[8:], 0)
+	le.PutUint32(loc[16:], 1)
+	end := make([]byte, 22)
+	copy(end, "PK\x05\x06")
+	le.PutUint16(end[8:], 0xffff)
+	le.PutUint16(end[10:], 0xffff)
+	le.PutUint32(end[12:], 0xffffffff)
+	le.PutUint32(end[16:], 0xffffffff)
+	path := filepath.Join(t.TempDir(), "zip64.zip")
+	if err := os.WriteFile(path, slices.Concat(rec, loc, end), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+// zip.OpenReader would refuse these as malformed ("not a Vectr export zip") after allocating the
+// declared entries; the count must be refused before it runs.
+func TestVectrImportDirectoryCheckedBeforeOpening(t *testing.T) {
+	for name, path := range map[string]string{
+		"entries":   zip64Directory(t, 5_000_000, 0),
+		"directory": zip64Directory(t, 10, 1<<30),
+	} {
+		t.Run(name, func(t *testing.T) {
+			if err := importErr(t, path); err.Error() != "The zip holds too many files (the limit is 100000)." {
+				t.Fatal(err)
+			}
+		})
+	}
 }
