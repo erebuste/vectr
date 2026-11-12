@@ -2,6 +2,7 @@ package httpapi_test
 
 import (
 	"io"
+	"mime"
 	"net/http"
 	"net/url"
 	"strings"
@@ -9,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/tagged/vectr/internal/httpapi"
 	"github.com/tagged/vectr/internal/testutil"
 )
 
@@ -380,4 +382,92 @@ func TestFinalViewConcurrent(t *testing.T) {
 	if ok != 1 {
 		t.Fatalf("%d responses were 200, want exactly 1", ok)
 	}
+}
+
+var keepName = map[string]string{"X-Vectr-Keep-Name": "on"}
+
+// wantDisposition parses Content-Disposition and checks its type and filename.
+func wantDisposition(t *testing.T, res *http.Response, disposition, filename string) {
+	t.Helper()
+	raw := res.Header.Get("Content-Disposition")
+	if strings.ContainsAny(raw, "\r\n") {
+		t.Fatalf("Content-Disposition %q holds CR/LF", raw)
+	}
+	got, params, err := mime.ParseMediaType(raw)
+	if err != nil || got != disposition || params["filename"] != filename {
+		t.Fatalf("Content-Disposition %q (%v), want %s with filename %q", raw, err, disposition, filename)
+	}
+}
+
+func TestKeepNameHeader(t *testing.T) {
+	env := testutil.New(t)
+	path := upload(t, env, "shot.png", pngBytes, keepName)
+	if f := fileRow(t, env, strings.TrimPrefix(path, "/i/")); !f.KeepName {
+		t.Fatalf("row %+v has KeepName false", f)
+	}
+	res := env.Get(t, path, nil)
+	if body := readBody(t, res); res.StatusCode != 200 || body != string(pngBytes) {
+		t.Fatalf("status %d", res.StatusCode)
+	}
+	wantDisposition(t, res, "inline", "shot.png")
+	// Range pieces carry it too and are still served.
+	res = env.Get(t, path, map[string]string{"Range": "bytes=1-3"})
+	if body := readBody(t, res); res.StatusCode != 206 || body != string(pngBytes[1:4]) {
+		t.Fatalf("range: status %d", res.StatusCode)
+	}
+	wantDisposition(t, res, "inline", "shot.png")
+}
+
+func TestKeepNameNonASCII(t *testing.T) {
+	env := testutil.New(t)
+	original := `снимок "1".png`
+	path := upload(t, env, original, pngBytes, keepName)
+	res := env.Get(t, path, nil)
+	readBody(t, res)
+	wantDisposition(t, res, "inline", original)
+}
+
+func TestKeepNameOff(t *testing.T) {
+	env := testutil.New(t)
+	path := upload(t, env, "shot.png", pngBytes, nil)
+	res := env.Get(t, path, nil)
+	readBody(t, res)
+	if got := res.Header.Get("Content-Disposition"); got != "" {
+		t.Fatalf("Content-Disposition %q, want none", got)
+	}
+	path = upload(t, env, "shot.png", pngBytes, map[string]string{"X-Vectr-Keep-Name": "off"})
+	res = env.Get(t, path, nil)
+	readBody(t, res)
+	if got := res.Header.Get("Content-Disposition"); got != "" {
+		t.Fatalf("off: Content-Disposition %q, want none", got)
+	}
+}
+
+func TestKeepNameRawDownload(t *testing.T) {
+	env := testutil.New(t)
+	path := upload(t, env, "my notes.txt", []byte("hello\n"), keepName)
+	name := strings.TrimPrefix(path, "/i/")
+	res := env.Get(t, "/raw/"+name, nil)
+	if body := readBody(t, res); res.StatusCode != 200 || body != "hello\n" {
+		t.Fatalf("raw: status %d body %q", res.StatusCode, body)
+	}
+	wantDisposition(t, res, "inline", "my notes.txt")
+	res = env.Get(t, "/raw/"+name+"?download=1", nil)
+	readBody(t, res)
+	wantDisposition(t, res, "attachment", "my notes.txt")
+	res = env.Get(t, path, nil) // the route without Accept: text/html sends the bytes
+	readBody(t, res)
+	wantDisposition(t, res, "inline", "my notes.txt")
+}
+
+func TestKeepNameConverted(t *testing.T) {
+	env := testutil.New(t, func(d *httpapi.Deps) { d.Thumbs = nil }) // server default: png
+	headers := map[string]string{"X-Vectr-Keep-Name": "on", "X-Vectr-Convert": "png"}
+	path := upload(t, env, "photo.webp", convertFixture(t, "convert/testdata/photo.webp"), headers)
+	res := env.Get(t, path, nil)
+	readBody(t, res)
+	if res.StatusCode != 200 || res.Header.Get("Content-Type") != "image/png" {
+		t.Fatalf("status %d type %q", res.StatusCode, res.Header.Get("Content-Type"))
+	}
+	wantDisposition(t, res, "inline", "photo.png")
 }

@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"html/template"
+	"mime"
 	"net/http"
 	"net/url"
 	"os"
@@ -111,11 +112,22 @@ func (s *server) serveBytes(w http.ResponseWriter, r *http.Request, f store.File
 	h.Set("X-Content-Type-Options", "nosniff")
 	h.Set("Content-Security-Policy", "sandbox")
 	setFileCache(h, f)
-	if download {
+	switch name := f.OriginalName; {
+	case f.KeepName && name != "" && download:
+		h.Set("Content-Disposition", contentDisposition("attachment", name))
+	case f.KeepName && name != "":
+		h.Set("Content-Disposition", contentDisposition("inline", name))
+	case download:
 		h.Set("Content-Disposition", fmt.Sprintf("attachment; filename=%q", f.Name))
 	}
 	s.mirrorRawCookie(w, r, f)
 	http.ServeContent(w, r, "", f.CreatedAt, fh)
+}
+
+// contentDisposition is a header-safe Content-Disposition: control characters (CR/LF) and
+// non-ASCII names are percent-encoded as RFC 2231 filename*, quotes are escaped.
+func contentDisposition(disposition, name string) string {
+	return mime.FormatMediaType(disposition, map[string]string{"filename": name})
 }
 
 func setFileCache(h http.Header, f store.File) {

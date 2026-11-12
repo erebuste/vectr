@@ -24,6 +24,7 @@ type File struct {
 	ExpiresAt                      *time.Time
 	DurationMS                     *int
 	ThumbState                     string
+	KeepName                       bool // serve with Content-Disposition naming OriginalName
 	CreatedAt                      time.Time
 }
 
@@ -37,15 +38,16 @@ type NewFile struct {
 	ExpiresAt                      *time.Time
 	CreatedAt                      *time.Time
 	Views                          int
+	KeepName                       bool
 }
 
 const fileCols = `id, user_id, name, original_name, mime, kind, size, application, password_hash, max_views, views,
-	expires_at, duration_ms, thumb_state, created_at`
+	expires_at, duration_ms, thumb_state, keep_name, created_at`
 
 func scanFile(row pgx.Row) (File, error) {
 	var f File
 	err := row.Scan(&f.ID, &f.UserID, &f.Name, &f.OriginalName, &f.Mime, &f.Kind, &f.Size, &f.Application,
-		&f.PasswordHash, &f.MaxViews, &f.Views, &f.ExpiresAt, &f.DurationMS, &f.ThumbState, &f.CreatedAt)
+		&f.PasswordHash, &f.MaxViews, &f.Views, &f.ExpiresAt, &f.DurationMS, &f.ThumbState, &f.KeepName, &f.CreatedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return File{}, ErrNotFound
 	}
@@ -60,10 +62,10 @@ func (s *Store) InsertFile(ctx context.Context, nf NewFile) (File, error) {
 		thumb = "pending"
 	}
 	f, err := scanFile(s.Pool.QueryRow(ctx, `INSERT INTO files (user_id, name, original_name, mime, kind, size,
-		application, password_hash, max_views, views, expires_at, thumb_state, created_at)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, COALESCE($13, now())) RETURNING `+fileCols,
+		application, password_hash, max_views, views, expires_at, thumb_state, keep_name, created_at)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, COALESCE($14, now())) RETURNING `+fileCols,
 		nf.UserID, nf.Name, nf.OriginalName, nf.Mime, nf.Kind, nf.Size, nf.Application, nf.PasswordHash,
-		nf.MaxViews, nf.Views, nf.ExpiresAt, thumb, nf.CreatedAt))
+		nf.MaxViews, nf.Views, nf.ExpiresAt, thumb, nf.KeepName, nf.CreatedAt))
 	var pe *pgconn.PgError
 	if errors.As(err, &pe) && pe.Code == "23505" {
 		return File{}, ErrTaken

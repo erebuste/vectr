@@ -270,7 +270,7 @@ func (s *server) finalize(ctx context.Context, user store.User, tmpPath, origina
 	}
 	now := s.Now()
 	nf := store.NewFile{UserID: user.ID, OriginalName: originalName, Mime: mt, Kind: kind,
-		Size: size, MaxViews: opts.MaxViews, CreatedAt: &now}
+		Size: size, MaxViews: opts.MaxViews, KeepName: opts.KeepName, CreatedAt: &now}
 	if opts.Expires != nil {
 		t := now.Add(*opts.Expires)
 		nf.ExpiresAt = &t
