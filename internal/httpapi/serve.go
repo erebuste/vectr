@@ -234,6 +234,9 @@ func (s *server) unlockFile(w http.ResponseWriter, r *http.Request, name, route 
 		http.Redirect(w, r, path, http.StatusSeeOther)
 		return
 	}
+	// The whole (bounded) form is read before any reservation, so a slow sender holds nothing.
+	r.Body = http.MaxBytesReader(w, r.Body, 1<<16)
+	password := r.PostFormValue("password")
 	key := f.Name + "|" + s.clientKey(r)
 	wait, ok := s.unlockThrottle.Begin(key)
 	if !ok {
@@ -247,8 +250,7 @@ func (s *server) unlockFile(w http.ResponseWriter, r *http.Request, name, route 
 		s.renderPassword(w, http.StatusTooManyRequests, hashBusy, "")
 		return
 	}
-	r.Body = http.MaxBytesReader(w, r.Body, 1<<16)
-	success := CheckPassword(r.PostFormValue("password"), *f.PasswordHash)
+	success := CheckPassword(password, *f.PasswordHash)
 	release()
 	s.unlockThrottle.Done(key, success)
 	if !success {

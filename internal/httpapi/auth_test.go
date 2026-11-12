@@ -478,3 +478,21 @@ func TestSteadySlowBodyIsNotCutOff(t *testing.T) {
 		t.Fatalf("status %d, want 401 (the whole body was read)", res.StatusCode)
 	}
 }
+
+// A password form that is still arriving holds no hashing slot: drip-fed unlock posts cannot
+// starve sign-in.
+func TestSlowUnlockFormHoldsNoHashSlot(t *testing.T) {
+	env := testutil.New(t, func(d *httpapi.Deps) { d.HashSlots = make(chan struct{}, 1) })
+	path := upload(t, env, "shot.png", pngBytes, map[string]string{"X-Vectr-Password": "hunter22"})
+	host := strings.TrimPrefix(env.URL, "https://")
+	conn, err := tls.Dial("tcp", host, &tls.Config{InsecureSkipVerify: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	fmt.Fprintf(conn, "POST %s HTTP/1.1\r\nHost: %s\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: 100\r\n\r\npassword=hun", path, host)
+	time.Sleep(300 * time.Millisecond) // the unlock handler is now waiting for the rest of the form
+	if res := postJSON(t, env.Client, env.URL+"/api/login", `{"username":"admin","password":"admin-password"}`); res.StatusCode != 200 {
+		t.Fatalf("login while an unlock form is arriving: %d", res.StatusCode)
+	}
+}
