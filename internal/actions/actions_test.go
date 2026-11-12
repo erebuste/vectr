@@ -6,10 +6,13 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
+	"syscall"
 	"testing"
 	"time"
 
 	"github.com/tagged/vectr/internal/actions"
+	"github.com/tagged/vectr/internal/jobs"
 	"github.com/tagged/vectr/internal/store"
 	"github.com/tagged/vectr/internal/testutil"
 	"github.com/tagged/vectr/internal/thumb"
@@ -100,8 +103,9 @@ func TestClearTempKeepsLiveWork(t *testing.T) {
 	old := filepath.Join(e.Storage.TmpDir(), "old")
 	fresh := filepath.Join(e.Storage.TmpDir(), "fresh")
 	export := filepath.Join(e.Storage.TmpDir(), "export-1.zip.building")
+	exportName := filepath.Join(e.Storage.TmpDir(), "report-export-cache")
 	outside := e.Storage.ExportPartialPath(1)
-	for _, path := range []string{old, fresh, export, outside, filepath.Join(orphan, "0"), filepath.Join(e.Storage.UploadDir(live.ID), "0")} {
+	for _, path := range []string{old, fresh, export, exportName, outside, filepath.Join(orphan, "0"), filepath.Join(e.Storage.UploadDir(live.ID), "0")} {
 		write(t, path, []byte("bytes"))
 		at := now.Add(-2 * time.Hour)
 		if path == fresh {
@@ -122,11 +126,36 @@ func TestClearTempKeepsLiveWork(t *testing.T) {
 	}
 	absent(t, old)
 	absent(t, orphan)
-	for _, path := range []string{fresh, export, outside, e.Storage.UploadDir(live.ID)} {
+	for _, path := range []string{fresh, export, exportName, outside, e.Storage.UploadDir(live.ID)} {
 		if _, err := os.Stat(path); err != nil {
 			t.Fatalf("live work removed: %s: %v", path, err)
 		}
 	}
+}
+
+func TestClearTempSkipsSymlink(t *testing.T) {
+	e := testutil.New(t)
+	target := filepath.Join(e.Storage.Dir, "private")
+	link := filepath.Join(e.Storage.TmpDir(), "link")
+	write(t, target, []byte("keep target"))
+	if err := os.Symlink(target, link); err != nil {
+		t.Fatal(err)
+	}
+	orphan := filepath.Join(e.Storage.TmpDir(), "orphan")
+	write(t, orphan, []byte("remove orphan"))
+	// Both the symlink itself and the ordinary file have exceeded the cutoff.
+	s := actions.New(e.Store, e.Storage, e.Thumbs, func() time.Time { return time.Now().Add(2 * time.Hour) })
+	r, err := s.Run(context.Background(), store.Job{Kind: "clear-temp", Params: json.RawMessage(`{}`)})
+	if err != nil || r.Count != 1 || len(r.Items) != 1 || r.Items[0] != "orphan" {
+		t.Fatalf("symlink counted as removable: %+v %v", r, err)
+	}
+	if info, err := os.Lstat(link); err != nil || info.Mode()&os.ModeSymlink == 0 {
+		t.Fatalf("symlink removed: %v", err)
+	}
+	if b, err := os.ReadFile(target); err != nil || string(b) != "keep target" {
+		t.Fatalf("symlink target changed: %q %v", b, err)
+	}
+	absent(t, orphan)
 }
 
 func TestRequerySize(t *testing.T) {
@@ -215,6 +244,7 @@ func TestThumbnailsMissingVsAll(t *testing.T) {
 
 func TestResultLimitAndStreaming(t *testing.T) {
 	e := testutil.New(t)
+	fixture(t, e, "present", "other", "bytes", 5)
 	_, err := e.Store.Pool.Exec(context.Background(), `INSERT INTO files(user_id,name,original_name,mime,kind,size)
 		SELECT (SELECT id FROM users WHERE username='admin'), 'missing-'||n, 'missing-'||n, 'text/plain', 'other', 1 FROM generate_series(1,1005) n`)
 	if err != nil {
@@ -225,24 +255,89 @@ func TestResultLimitAndStreaming(t *testing.T) {
 		t.Fatalf("unbounded/incomplete result: count=%d items=%d note=%q", r.Count, len(r.Items), r.Note)
 	}
 	var n int
-	if err := e.Store.Pool.QueryRow(context.Background(), "SELECT count(*) FROM files").Scan(&n); err != nil || n != 0 {
+	if err := e.Store.Pool.QueryRow(context.Background(), "SELECT count(*) FROM files").Scan(&n); err != nil || n != 1 {
 		t.Fatalf("batch skipped rows: %d %v", n, err)
 	}
 }
 
-func TestDiskFailureKeepsRowForRetry(t *testing.T) {
+func TestRequeryMissingFilesFolderDeletesNothing(t *testing.T) {
+	e := testutil.New(t)
+	f := fixture(t, e, "missing", "other", "", 1)
+	if err := os.RemoveAll(filepath.Dir(e.Storage.FilePath(f.Name))); err != nil {
+		t.Fatal(err)
+	}
+	s := actions.New(e.Store, e.Storage, e.Thumbs, e.Clock.Now)
+	r, err := s.Run(context.Background(), store.Job{Kind: "requery-size", Params: json.RawMessage(`{"deleteMissing":true}`)})
+	var safe jobs.SafeError
+	if !errors.As(err, &safe) || !strings.Contains(safe.Error(), "nothing was deleted") || r.Count != 0 {
+		t.Fatalf("missing folder was not safely rejected: %+v %v", r, err)
+	}
+	if _, err := e.Store.FileByID(context.Background(), f.ID); err != nil {
+		t.Fatalf("missing folder caused deletion: %v", err)
+	}
+}
+
+func TestRequeryEveryFileMissingDeletesNothing(t *testing.T) {
+	e := testutil.New(t)
+	for _, name := range []string{"missing1", "missing2"} {
+		fixture(t, e, name, "other", "", 1)
+		if err := os.Remove(e.Storage.FilePath(name)); err != nil {
+			t.Fatal(err)
+		}
+		write(t, e.Storage.ThumbPath(name), []byte("keep thumb"))
+	}
+	r := run(t, e, "requery-size", `{"deleteMissing":true}`)
+	if r.Count != 2 || len(r.Items) != 2 || !strings.Contains(r.Note, "every file was missing") || !strings.Contains(r.Note, "Nothing was deleted") {
+		t.Fatalf("missing mass-delete guard: %+v", r)
+	}
+	for _, name := range []string{"missing1", "missing2"} {
+		if _, err := e.Store.FileByName(context.Background(), name); err != nil {
+			t.Fatalf("row deleted when every file was missing: %v", err)
+		}
+		if b, err := os.ReadFile(e.Storage.ThumbPath(name)); err != nil || string(b) != "keep thumb" {
+			t.Fatalf("derivative deleted: %q %v", b, err)
+		}
+	}
+}
+
+func TestRequeryUnreadableFilesFolderDeletesNothing(t *testing.T) {
+	e := testutil.New(t)
+	f := fixture(t, e, "missing", "other", "", 1)
+	if err := os.Remove(e.Storage.FilePath(f.Name)); err != nil {
+		t.Fatal(err)
+	}
+	s := actions.New(e.Store, e.Storage, e.Thumbs, e.Clock.Now)
+	s.OpenDir = func(path string) (*os.File, error) {
+		return nil, &os.PathError{Op: "open", Path: path, Err: syscall.EACCES}
+	}
+	_, err := s.Run(context.Background(), store.Job{Kind: "requery-size", Params: json.RawMessage(`{"deleteMissing":true}`)})
+	var safe jobs.SafeError
+	if !errors.As(err, &safe) || !strings.Contains(safe.Error(), "nothing was deleted") {
+		t.Fatalf("unreadable folder was not safely rejected: %v", err)
+	}
+	if _, err := e.Store.FileByID(context.Background(), f.ID); err != nil {
+		t.Fatalf("unreadable folder caused deletion: %v", err)
+	}
+}
+
+func TestClearZeroSkipsNonRegularFile(t *testing.T) {
 	e := testutil.New(t)
 	f := fixture(t, e, "blocked", "other", "", 0)
 	if err := os.Remove(e.Storage.FilePath(f.Name)); err != nil {
 		t.Fatal(err)
 	}
 	write(t, filepath.Join(e.Storage.FilePath(f.Name), "child"), []byte("blocks removal even as root"))
+	fixture(t, e, "later", "other", "", 0)
 	s := actions.New(e.Store, e.Storage, e.Thumbs, e.Clock.Now)
-	if _, err := s.Run(context.Background(), store.Job{Kind: "clear-zero", Params: json.RawMessage(`{}`)}); err == nil {
-		t.Fatal("disk failure ignored")
+	r, err := s.Run(context.Background(), store.Job{Kind: "clear-zero", Params: json.RawMessage(`{}`)})
+	if err != nil || r.Count != 1 || len(r.Items) != 2 || r.Items[0] != "blocked: not a regular file" || r.Items[1] != "later" {
+		t.Fatalf("non-regular entry was not skipped: %+v %v", r, err)
 	}
 	if _, err := e.Store.FileByID(context.Background(), f.ID); err != nil {
-		t.Fatalf("failed cleanup lost retryable row: %v", err)
+		t.Fatalf("non-regular entry lost its row: %v", err)
+	}
+	if _, err := e.Store.FileByName(context.Background(), "later"); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("later row was not removed: %v", err)
 	}
 }
 
@@ -261,13 +356,103 @@ func TestUnsafeStoredNamesDoNotEscapeStorage(t *testing.T) {
 			outside := filepath.Join(e.Storage.Dir, "outside")
 			write(t, outside, []byte("private"))
 			s := actions.New(e.Store, e.Storage, e.Thumbs, e.Clock.Now)
-			if _, err := s.Run(context.Background(), store.Job{Kind: kind, Params: json.RawMessage(`{}`)}); err == nil {
-				t.Fatal("unsafe stored name accepted")
+			if kind == "thumbnails" {
+				if _, err := s.Run(context.Background(), store.Job{Kind: kind, Params: json.RawMessage(`{}`)}); err == nil {
+					t.Fatal("unsafe stored name accepted")
+				}
+			} else {
+				fixture(t, e, "later", "other", "bytes", 0)
+				r, err := s.Run(context.Background(), store.Job{Kind: kind, Params: json.RawMessage(`{}`)})
+				if err != nil || r.Count != 1 || len(r.Items) < 1 || r.Items[0] != "../outside: unsafe stored name" {
+					t.Fatalf("unsafe row stopped scan: %+v %v", r, err)
+				}
 			}
 			b, err := os.ReadFile(outside)
 			if err != nil || string(b) != "private" {
 				t.Fatalf("outside file changed: %s %v", b, err)
 			}
 		})
+	}
+}
+
+func TestActionsSkipStatErrors(t *testing.T) {
+	for _, kind := range []string{"clear-zero", "requery-size"} {
+		for _, statErr := range []error{syscall.EACCES, syscall.EIO} {
+			t.Run(kind+"/"+statErr.Error(), func(t *testing.T) {
+				e := testutil.New(t)
+				bad := fixture(t, e, "unreadable", "other", "private", 0)
+				fixture(t, e, "later", "other", "bytes", 0)
+				s := actions.New(e.Store, e.Storage, e.Thumbs, e.Clock.Now)
+				s.Stat = func(path string) (os.FileInfo, error) {
+					if path == e.Storage.FilePath(bad.Name) {
+						return nil, &os.PathError{Op: "lstat", Path: path, Err: statErr}
+					}
+					return os.Lstat(path)
+				}
+				r, err := s.Run(context.Background(), store.Job{Kind: kind, Params: json.RawMessage(`{"deleteMissing":true}`)})
+				if err != nil || r.Count != 1 || len(r.Items) < 1 || !strings.HasPrefix(r.Items[0], "unreadable: ") {
+					t.Fatalf("stat error stopped scan or counted as missing: %+v %v", r, err)
+				}
+				if _, err := e.Store.FileByID(context.Background(), bad.ID); err != nil {
+					t.Fatalf("unreadable row deleted: %v", err)
+				}
+				if b, err := os.ReadFile(e.Storage.FilePath(bad.Name)); err != nil || string(b) != "private" {
+					t.Fatalf("unreadable bytes deleted: %q %v", b, err)
+				}
+				later, err := e.Store.FileByName(context.Background(), "later")
+				if kind == "clear-zero" && !errors.Is(err, store.ErrNotFound) || kind == "requery-size" && (err != nil || later.Size != 5) {
+					t.Fatalf("later row not processed: %+v %v", later, err)
+				}
+			})
+		}
+	}
+}
+
+func TestRequerySkipsNonRegularFile(t *testing.T) {
+	e := testutil.New(t)
+	f := fixture(t, e, "directory", "other", "", 0)
+	if err := os.Remove(e.Storage.FilePath(f.Name)); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(e.Storage.FilePath(f.Name), 0700); err != nil {
+		t.Fatal(err)
+	}
+	fixture(t, e, "later", "other", "bytes", 0)
+	r := run(t, e, "requery-size", `{"deleteMissing":true}`)
+	if r.Count != 1 || len(r.Items) != 1 || r.Items[0] != "directory: not a regular file" {
+		t.Fatalf("non-regular row stopped scan: %+v", r)
+	}
+	if _, err := e.Store.FileByID(context.Background(), f.ID); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestFailedActionKeepsPartialResult(t *testing.T) {
+	e := testutil.New(t)
+	removed := fixture(t, e, "removed-first", "other", "", 0)
+	blocked := fixture(t, e, "blocked-second", "other", "", 0)
+	// A derivative cleanup failure happens after the first row was removed.
+	write(t, filepath.Join(e.Storage.ThumbPath(blocked.Name), "child"), []byte("blocks removal"))
+	j, err := e.Jobs.Start(context.Background(), "clear-zero", nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.Jobs.Wait()
+	j, err = e.Store.JobByID(context.Background(), j.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var r actions.Result
+	if err := json.Unmarshal(j.Result, &r); err != nil {
+		t.Fatal(err)
+	}
+	if j.State != "failed" || j.Error == nil || *j.Error != "The job failed unexpectedly." || r.Count != 1 || len(r.Items) != 1 || r.Items[0] != removed.Name {
+		t.Fatalf("partial progress lost: job=%+v result=%+v", j, r)
+	}
+	if _, err := e.Store.FileByID(context.Background(), removed.ID); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("first row was not removed: %v", err)
+	}
+	if _, err := e.Store.FileByID(context.Background(), blocked.ID); err != nil {
+		t.Fatalf("failed row no longer retryable: %v", err)
 	}
 }

@@ -77,19 +77,19 @@ func Sweep(ctx context.Context, st *store.Store, sg *storage.Storage, now time.T
 		}
 		removed++
 	}
-	n, err := SweepTemp(ctx, st, sg, now, nil)
+	n, err := SweepTemp(ctx, st, sg, now, uploadMaxAge, nil)
 	return removed + n, errors.Join(append(errs, err)...)
 }
 
 // SweepTemp shares the janitor's temp rules with the clear-temp action: only
-// regular files and row-less split-upload folders older than one hour go.
+// regular files and row-less split-upload folders older than maxAge go.
 // Export-related entries and symlinks are left alone; exports/ is never visited.
 // onRemove receives relative names after successful removal and may be nil.
-func SweepTemp(ctx context.Context, st *store.Store, sg *storage.Storage, now time.Time, onRemove func(string)) (removed int, err error) {
+func SweepTemp(ctx context.Context, st *store.Store, sg *storage.Storage, now time.Time, maxAge time.Duration, onRemove func(string)) (removed int, err error) {
 	var errs []error
 	old := func(e os.DirEntry) bool {
 		info, err := e.Info()
-		return err == nil && now.Sub(info.ModTime()) > time.Hour
+		return err == nil && now.Sub(info.ModTime()) > maxAge
 	}
 	exportRelated := func(name string) bool {
 		name = strings.ToLower(name)

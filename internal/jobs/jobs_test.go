@@ -247,3 +247,19 @@ func TestRunnerHandlerPanicDoesNotStopQueue(t *testing.T) {
 		t.Fatalf("queue did not continue: %+v %v", j, err)
 	}
 }
+
+func TestRunnerFailedArtifactKeepsExportBehaviour(t *testing.T) {
+	e := testutil.New(t)
+	e.Jobs.Register("failed-artifact", func(context.Context, store.Job) (any, error) {
+		return jobs.Artifact{File: "partial.zip", Size: 123}, jobs.SafeError("The export could not be completed.")
+	})
+	j, err := e.Jobs.Start(context.Background(), "failed-artifact", nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.Jobs.Wait()
+	j, err = e.Store.JobByID(context.Background(), j.ID)
+	if err != nil || j.State != "failed" || j.File != nil || j.Size != nil || string(j.Result) != "{}" || j.Error == nil || *j.Error != "The export could not be completed." {
+		t.Fatalf("failed artifact became available or its text changed: %+v %v", j, err)
+	}
+}

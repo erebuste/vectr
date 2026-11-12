@@ -6,7 +6,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -46,6 +48,12 @@ type Service struct {
 	storage *storage.Storage
 	thumbs  ThumbQueue
 	now     func() time.Time
+	// Stat inspects entries without following symlinks; nil uses os.Lstat.
+	// Configure before running jobs. This seam permits deterministic I/O failures.
+	Stat func(string) (os.FileInfo, error)
+	// OpenDir opens the files folder for its readability check; nil uses os.Open.
+	// Configure before running jobs.
+	OpenDir func(string) (*os.File, error)
 }
 
 type parameters struct {
@@ -82,7 +90,7 @@ func (s *Service) Run(ctx context.Context, j store.Job) (Result, error) {
 		return result, jobs.SafeError("The action parameters are not valid.")
 	}
 	if j.Kind == "clear-temp" {
-		count, err := janitor.SweepTemp(ctx, s.store, s.storage, s.now(), result.item)
+		count, err := janitor.SweepTemp(ctx, s.store, s.storage, s.now(), time.Hour, result.item)
 		result.Count = count
 		return result, err
 	}
@@ -100,6 +108,17 @@ func (s *Service) Run(ctx context.Context, j store.Job) (Result, error) {
 	if err != nil {
 		return result, err
 	}
+	everyMissing := false
+	if j.Kind == "requery-size" && params.DeleteMissing {
+		found, missing, err := s.checkFiles(ctx, upper)
+		if err != nil {
+			return result, err
+		}
+		if !found {
+			params.DeleteMissing = false
+			everyMissing = missing
+		}
+	}
 	err = s.store.VisitActionFiles(ctx, upper, func(f store.File) error {
 		enqueue, err := s.processFile(ctx, f, j.Kind, params, &result)
 		if err != nil {
@@ -114,7 +133,50 @@ func (s *Service) Run(ctx context.Context, j store.Job) (Result, error) {
 		}
 		return nil
 	})
+	if everyMissing {
+		if result.Note != "" {
+			result.Note += " "
+		}
+		result.Note += "Nothing was deleted because every file was missing."
+	}
 	return result, err
+}
+
+// checkFiles makes no changes. It bounds memory like the action scan and refuses
+// destructive requery when the storage folder is unavailable or no file is found.
+func (s *Service) checkFiles(ctx context.Context, upper int64) (found, missing bool, err error) {
+	open := s.OpenDir
+	if open == nil {
+		open = os.Open
+	}
+	dir, err := open(filepath.Join(s.storage.Dir, "files"))
+	if err != nil {
+		return false, false, jobs.SafeError("The files folder can't be read, so nothing was deleted.")
+	}
+	_, readErr := dir.ReadDir(1)
+	closeErr := dir.Close()
+	if readErr != nil && !errors.Is(readErr, io.EOF) || closeErr != nil {
+		return false, false, jobs.SafeError("The files folder can't be read, so nothing was deleted.")
+	}
+	err = s.store.VisitActionFiles(ctx, upper, func(f store.File) error {
+		if unsafeName(f.Name) {
+			return nil
+		}
+		s.storage.LockFiles()
+		info, err := s.stat(s.storage.FilePath(f.Name))
+		s.storage.UnlockFiles()
+		if errors.Is(err, os.ErrNotExist) {
+			missing = true
+		} else if err == nil && info.Mode().IsRegular() {
+			found = true
+		}
+		return nil
+	})
+	return found, missing, err
+}
+
+func unsafeName(name string) bool {
+	return name == "" || name == "." || name == ".." || strings.ContainsAny(name, "/\\\x00")
 }
 
 // processFile holds the publication lock only for disk and row operations.
@@ -133,12 +195,25 @@ func (s *Service) processFile(ctx context.Context, f store.File, kind string, pa
 	}
 	f = current
 	// Persisted names are untrusted too (including imported or damaged rows).
-	if f.Name == "" || f.Name == "." || f.Name == ".." || strings.ContainsAny(f.Name, "/\\\x00") {
+	if unsafeName(f.Name) {
+		if kind == "clear-zero" || kind == "requery-size" {
+			result.item(f.Name + ": unsafe stored name")
+			return false, nil
+		}
 		return false, fmt.Errorf("file %d has an unsafe stored name", f.ID)
 	}
 	switch kind {
 	case "clear-zero":
 		if f.Size == 0 {
+			info, err := s.stat(s.storage.FilePath(f.Name))
+			if err != nil && !errors.Is(err, os.ErrNotExist) {
+				result.item(f.Name + ": could not read file information")
+				return false, nil
+			}
+			if err == nil && !info.Mode().IsRegular() {
+				result.item(f.Name + ": not a regular file")
+				return false, nil
+			}
 			if err := s.remove(ctx, f); err != nil {
 				return false, fmt.Errorf("remove zero-byte file %s: %w", f.Name, err)
 			}
@@ -166,7 +241,7 @@ func (s *Service) processFile(ctx context.Context, f store.File, kind string, pa
 }
 
 func (s *Service) requery(ctx context.Context, f store.File, deleteMissing bool, result *Result) error {
-	info, err := os.Stat(s.storage.FilePath(f.Name))
+	info, err := s.stat(s.storage.FilePath(f.Name))
 	if errors.Is(err, os.ErrNotExist) {
 		if deleteMissing {
 			if err := s.remove(ctx, f); err != nil {
@@ -178,10 +253,12 @@ func (s *Service) requery(ctx context.Context, f store.File, deleteMissing bool,
 		return nil
 	}
 	if err != nil {
-		return err
+		result.item(f.Name + ": could not read file information")
+		return nil
 	}
 	if !info.Mode().IsRegular() {
-		return fmt.Errorf("file %s is not a regular file", f.Name)
+		result.item(f.Name + ": not a regular file")
+		return nil
 	}
 	if info.Size() != f.Size {
 		if err := s.store.SetFileSize(ctx, f.ID, info.Size()); err != nil {
@@ -190,6 +267,13 @@ func (s *Service) requery(ctx context.Context, f store.File, deleteMissing bool,
 		result.Count++
 	}
 	return nil
+}
+
+func (s *Service) stat(path string) (os.FileInfo, error) {
+	if s.Stat != nil {
+		return s.Stat(path)
+	}
+	return os.Lstat(path)
 }
 
 func (s *Service) missingThumbnail(f store.File) (bool, error) {

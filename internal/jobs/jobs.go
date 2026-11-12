@@ -143,8 +143,18 @@ func (r *Runner) runOne(ctx context.Context, j store.Job, fn handler) {
 	b := json.RawMessage(`{}`)
 	var file *string
 	var size *int64
+	_, artifact := result.(Artifact)
+	// Maintenance handlers may return useful progress with a failure. Failed
+	// artifacts retain the existing empty result and cannot expose a download.
+	if err == nil || result != nil && !artifact {
+		var marshalErr error
+		b, marshalErr = json.Marshal(result)
+		if marshalErr != nil {
+			b = json.RawMessage(`{}`)
+			err = errors.Join(err, marshalErr)
+		}
+	}
 	if err == nil {
-		b, err = json.Marshal(result)
 		if a, ok := result.(Artifact); ok {
 			file, size = &a.File, &a.Size
 		}
@@ -160,7 +170,7 @@ func (r *Runner) runOne(ctx context.Context, j store.Job, fn handler) {
 			message = safe.Error()
 		}
 		reason = &message
-		b, file, size = json.RawMessage(`{}`), nil, nil
+		file, size = nil, nil
 	}
 	// The request or process context may already be canceled; persist the outcome
 	// with a bounded independent context before Wait reports completion.

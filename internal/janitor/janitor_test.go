@@ -122,7 +122,7 @@ func TestSweepRemovesStrandedTemp(t *testing.T) {
 	env := testutil.New(t)
 	ctx := context.Background()
 	now := env.Clock.Now()
-	old, fresh := now.Add(-25*time.Hour), now.Add(-time.Hour)
+	old, fresh := now.Add(-25*time.Hour), now.Add(-23*time.Hour)
 	tmp := env.Storage.TmpDir()
 	oldTemp, freshTemp := filepath.Join(tmp, "upload-old"), filepath.Join(tmp, "upload-fresh")
 	writeAged(t, oldTemp, old)
