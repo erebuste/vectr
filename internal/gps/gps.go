@@ -1,6 +1,9 @@
 // Package gps removes location data from the EXIF block of JPEG, PNG and WebP files. Only the
 // EXIF block changes, in place: the GPS IFD's entries and values are zeroed and IFD0's pointer to
 // it is removed, so every other offset stays valid and the image is never re-encoded.
+//
+// When in doubt Strip refuses: any structure it cannot fully account for is an error and the
+// file is left byte-identical.
 package gps
 
 import (
@@ -13,10 +16,18 @@ import (
 	"path/filepath"
 )
 
-// ErrMalformed is returned for a file whose structure or EXIF block cannot be read.
-var ErrMalformed = errors.New("gps: malformed file")
+var (
+	// ErrMalformed is returned for a file whose structure or EXIF block cannot be read safely.
+	ErrMalformed = errors.New("gps: malformed file")
+	// ErrTooMuchExif is returned when a file holds more EXIF data than Strip examines.
+	ErrTooMuchExif = errors.New("gps: too much EXIF data")
+)
 
-const maxExif = 4 << 20 // an EXIF block above this is refused rather than read into memory
+const (
+	maxBlocks    = 16      // EXIF blocks per file
+	maxExifBytes = 1 << 20 // EXIF bytes per file, all blocks together
+	maxIFDs      = 8       // IFDs in the chain from IFD0
+)
 
 // block is a TIFF structure (an EXIF payload) found in a file.
 type block struct {
@@ -24,6 +35,18 @@ type block struct {
 	tiff    []byte
 	png     bool // an eXIf chunk: its CRC follows tiff
 	changed bool
+}
+
+// budget bounds the EXIF data read from one file; take is called before allocating.
+type budget struct{ blocks, bytes int64 }
+
+func (b *budget) take(n int64) error {
+	b.blocks++
+	b.bytes += n
+	if b.blocks > maxBlocks || b.bytes > maxExifBytes {
+		return ErrTooMuchExif
+	}
+	return nil
 }
 
 // Strip removes the GPS data from path's EXIF block, writing the result to a temp file that
@@ -82,7 +105,7 @@ func rewrite(f *os.File, path string, perm os.FileMode, blocks []block) (err err
 			return err
 		}
 		if b.png {
-			crc := crc32.ChecksumIEEE(append([]byte("eXIf"), b.tiff...))
+			crc := crc32.Update(crc32.ChecksumIEEE([]byte("eXIf")), crc32.IEEETable, b.tiff)
 			if _, err = tmp.WriteAt(binary.BigEndian.AppendUint32(nil, crc), b.off+int64(len(b.tiff))); err != nil {
 				return err
 			}
@@ -101,9 +124,12 @@ func rewrite(f *os.File, path string, perm os.FileMode, blocks []block) (err err
 	return os.Rename(tmp.Name(), path)
 }
 
+// inFile reports whether n bytes at off lie within the file's size.
+func inFile(off, n, size int64) bool { return off >= 0 && n >= 0 && n <= size && off <= size-n }
+
 // readAt reads n bytes at off, which must lie within the file's size.
 func readAt(f *os.File, off, n, size int64) ([]byte, error) {
-	if off < 0 || n < 0 || n > size || off > size-n {
+	if !inFile(off, n, size) {
 		return nil, ErrMalformed
 	}
 	b := make([]byte, n)
@@ -134,9 +160,11 @@ func exifBlocks(f *os.File, size int64) ([]block, error) {
 
 var exifHeader = []byte("Exif\x00\x00")
 
-// jpegBlocks walks the segments before the image data for APP1 Exif segments.
+// jpegBlocks walks the segments up to the start of scan for APP1 Exif segments. The file must
+// reach a complete SOS header with image data after it.
 func jpegBlocks(f *os.File, size int64) ([]block, error) {
 	var out []block
+	var bud budget
 	for pos := int64(2); ; {
 		h, err := readAt(f, pos, 2, size)
 		if err != nil {
@@ -144,13 +172,11 @@ func jpegBlocks(f *os.File, size int64) ([]block, error) {
 		}
 		m := h[1]
 		switch {
-		case h[0] != 0xFF:
+		case h[0] != 0xFF, m == 0xD9: // not a marker; end of image before any scan
 			return nil, ErrMalformed
 		case m == 0xFF: // fill byte
 			pos++
 			continue
-		case m == 0xDA || m == 0xD9: // start of scan, end of image
-			return out, nil
 		case m == 0x01 || m >= 0xD0 && m <= 0xD7: // no length
 			pos += 2
 			continue
@@ -160,42 +186,73 @@ func jpegBlocks(f *os.File, size int64) ([]block, error) {
 			return nil, err
 		}
 		n := int64(binary.BigEndian.Uint16(l))
-		if n < 2 {
+		if n < 2 || !inFile(pos+2, n, size) {
 			return nil, ErrMalformed
 		}
-		seg, err := readAt(f, pos+4, n-2, size)
-		if err != nil {
-			return nil, err
+		if m == 0xDA { // start of scan: image data must follow its header
+			if pos+2+n >= size {
+				return nil, ErrMalformed
+			}
+			return out, nil
 		}
-		if m == 0xE1 && bytes.HasPrefix(seg, exifHeader) {
-			out = append(out, block{off: pos + 4 + 6, tiff: seg[6:]})
+		if m == 0xE1 && n >= 2+6 {
+			hdr, err := readAt(f, pos+4, 6, size)
+			if err != nil {
+				return nil, err
+			}
+			if bytes.Equal(hdr, exifHeader) {
+				if err := bud.take(n - 8); err != nil {
+					return nil, err
+				}
+				tiff, err := readAt(f, pos+10, n-8, size)
+				if err != nil {
+					return nil, err
+				}
+				out = append(out, block{off: pos + 10, tiff: tiff})
+			}
 		}
 		pos += 2 + n
 	}
 }
 
-// pngBlocks walks the chunks up to IEND for eXIf.
+// pngBlocks walks the chunks up to IEND for eXIf, checking every chunk's CRC (streamed, so
+// image data is never held in memory).
 func pngBlocks(f *os.File, size int64) ([]block, error) {
 	var out []block
+	var bud budget
 	for pos := int64(8); ; {
 		h, err := readAt(f, pos, 8, size)
 		if err != nil {
 			return nil, err
 		}
 		n := int64(binary.BigEndian.Uint32(h))
-		if pos+12+n > size {
+		if n > 1<<31-1 || !inFile(pos, 12+n, size) {
+			return nil, ErrMalformed
+		}
+		crc := crc32.NewIEEE()
+		crc.Write(h[4:])
+		var data []byte
+		if string(h[4:]) == "eXIf" {
+			if err := bud.take(n); err != nil {
+				return nil, err
+			}
+			if data, err = readAt(f, pos+8, n, size); err != nil {
+				return nil, err
+			}
+			crc.Write(data)
+		} else if _, err := io.Copy(crc, io.NewSectionReader(f, pos+8, n)); err != nil {
+			return nil, err
+		}
+		sum, err := readAt(f, pos+8+n, 4, size)
+		if err != nil {
+			return nil, err
+		}
+		if binary.BigEndian.Uint32(sum) != crc.Sum32() {
 			return nil, ErrMalformed
 		}
 		switch string(h[4:]) {
 		case "eXIf":
-			if n > maxExif {
-				return nil, ErrMalformed
-			}
-			tiff, err := readAt(f, pos+8, n, size)
-			if err != nil {
-				return nil, err
-			}
-			out = append(out, block{off: pos + 8, tiff: tiff, png: true})
+			out = append(out, block{off: pos + 8, tiff: data, png: true})
 		case "IEND":
 			return out, nil
 		}
@@ -204,24 +261,26 @@ func pngBlocks(f *os.File, size int64) ([]block, error) {
 }
 
 // webpBlocks walks the RIFF chunks for EXIF (its payload sometimes starts with "Exif\0\0").
+// The RIFF size must match the file and every chunk, with its pad byte, must fit.
 func webpBlocks(f *os.File, size int64, head []byte) ([]block, error) {
 	end := 8 + int64(binary.LittleEndian.Uint32(head[4:]))
-	if end > size {
+	if end != size {
 		return nil, ErrMalformed
 	}
 	var out []block
-	for pos := int64(12); pos+8 <= end; {
+	var bud budget
+	for pos := int64(12); pos < end; {
 		h, err := readAt(f, pos, 8, size)
 		if err != nil {
 			return nil, err
 		}
 		n := int64(binary.LittleEndian.Uint32(h[4:]))
-		if pos+8+n > end {
+		if !inFile(pos+8, n+n&1, size) {
 			return nil, ErrMalformed
 		}
 		if string(h[:4]) == "EXIF" {
-			if n > maxExif {
-				return nil, ErrMalformed
+			if err := bud.take(n); err != nil {
+				return nil, err
 			}
 			data, err := readAt(f, pos+8, n, size)
 			if err != nil {
@@ -238,12 +297,39 @@ func webpBlocks(f *os.File, size int64, head []byte) ([]block, error) {
 	return out, nil
 }
 
-// typeSize is the size in bytes of one value of each TIFF field type (0: unknown).
+// typeSize is the size in bytes of one value of each standard TIFF field type (1–12).
 var typeSize = [...]uint64{1: 1, 2: 1, 3: 2, 4: 4, 5: 8, 6: 1, 7: 1, 8: 2, 9: 4, 10: 8, 11: 4, 12: 8}
 
+// span is the byte range [start, end) of a TIFF block.
+type span struct{ start, end uint64 }
+
+func (a span) overlaps(b span) bool { return a.start < b.end && b.start < a.end }
+
+// ifd is the span of the IFD at off (count, entries and next-IFD link), checked to fit in t
+// and to start after the 8-byte header; n is its entry count.
+func ifd(t []byte, bo binary.ByteOrder, off uint64) (s span, n uint64, err error) {
+	if off < 8 || off+2 > uint64(len(t)) {
+		return s, 0, ErrMalformed
+	}
+	n = uint64(bo.Uint16(t[off:]))
+	s = span{off, off + 2 + 12*n + 4}
+	if s.end > uint64(len(t)) {
+		return s, 0, ErrMalformed
+	}
+	return s, n, nil
+}
+
+// pointer is the IFD offset held by the entry at e, which must be one LONG or IFD value.
+func pointer(t []byte, bo binary.ByteOrder, e uint64) (uint64, error) {
+	if typ := bo.Uint16(t[e+2:]); (typ != 4 && typ != 13) || bo.Uint32(t[e+4:]) != 1 {
+		return 0, ErrMalformed
+	}
+	return uint64(bo.Uint32(t[e+8:])), nil
+}
+
 // stripTIFF zeroes the GPS IFD of t and its values, and removes IFD0's pointer to it (later
-// entries and the next-IFD link move up). False when there is no pointer. On error t may be
-// half changed; the caller then writes nothing.
+// entries and the next-IFD link move up). False when there is no pointer. Everything to be
+// cleared is checked first: an error leaves t unchanged.
 func stripTIFF(t []byte) (bool, error) {
 	if len(t) < 8 {
 		return false, ErrMalformed
@@ -257,65 +343,94 @@ func stripTIFF(t []byte) (bool, error) {
 	default:
 		return false, ErrMalformed
 	}
+	// Walk the IFD chain, keeping the header and every IFD's structure safe from clearing.
 	ifd0 := uint64(bo.Uint32(t[4:]))
-	n, err := entries(t, bo, ifd0, true)
+	keep := []span{{0, 8}}
+	var gpsEntry, n0 uint64
+	seen := map[uint64]bool{}
+	for off := ifd0; off != 0; {
+		if seen[off] || len(seen) == maxIFDs {
+			return false, ErrMalformed
+		}
+		seen[off] = true
+		s, n, err := ifd(t, bo, off)
+		if err != nil {
+			return false, err
+		}
+		keep = append(keep, s)
+		for i := range n {
+			e := off + 2 + 12*i
+			switch tag := bo.Uint16(t[e:]); {
+			case tag == 0x8825 && off == ifd0:
+				if gpsEntry != 0 { // a second GPS pointer
+					return false, ErrMalformed
+				}
+				gpsEntry, n0 = e, n
+			case tag == 0x8769: // the Exif IFD
+				sub, err := pointer(t, bo, e)
+				if err != nil {
+					return false, err
+				}
+				subSpan, _, err := ifd(t, bo, sub)
+				if err != nil {
+					return false, err
+				}
+				keep = append(keep, subSpan)
+			}
+		}
+		off = uint64(bo.Uint32(t[s.end-4:]))
+	}
+	if gpsEntry == 0 {
+		return false, nil
+	}
+	gpsOff, err := pointer(t, bo, gpsEntry)
 	if err != nil {
 		return false, err
 	}
-	for i := range n {
-		e := ifd0 + 2 + 12*i
-		if bo.Uint16(t[e:]) != 0x8825 {
+	gpsSpan, gn, err := ifd(t, bo, gpsOff)
+	if err != nil {
+		return false, err
+	}
+	clearing := []span{gpsSpan}
+	values := map[span]bool{}
+	for i := range gn {
+		e := gpsOff + 2 + 12*i
+		typ := bo.Uint16(t[e+2:])
+		if typ == 0 || int(typ) >= len(typeSize) {
+			return false, ErrMalformed
+		}
+		size := typeSize[typ] * uint64(bo.Uint32(t[e+4:]))
+		if size <= 4 { // stored in the entry itself
 			continue
 		}
-		if err := zeroIFD(t, bo, uint64(bo.Uint32(t[e+8:]))); err != nil {
-			return false, err
+		v := uint64(bo.Uint32(t[e+8:]))
+		s := span{v, v + size}
+		if s.end > uint64(len(t)) {
+			return false, ErrMalformed
 		}
-		end := ifd0 + 2 + 12*n + 4
-		copy(t[e:end], t[e+12:end])
-		clear(t[end-12 : end])
-		bo.PutUint16(t[ifd0:], uint16(n-1))
-		return true, nil
-	}
-	return false, nil
-}
-
-// entries is the entry count of the IFD at off, checked to fit in t with (when next) its
-// next-IFD link.
-func entries(t []byte, bo binary.ByteOrder, off uint64, next bool) (uint64, error) {
-	if off+2 > uint64(len(t)) {
-		return 0, ErrMalformed
-	}
-	n := uint64(bo.Uint16(t[off:]))
-	end := off + 2 + 12*n
-	if next {
-		end += 4
-	}
-	if end > uint64(len(t)) {
-		return 0, ErrMalformed
-	}
-	return n, nil
-}
-
-// zeroIFD zeroes the IFD at off, its next-IFD link when present, and its out-of-line values.
-func zeroIFD(t []byte, bo binary.ByteOrder, off uint64) error {
-	n, err := entries(t, bo, off, false)
-	if err != nil {
-		return err
-	}
-	for i := range n {
-		e := off + 2 + 12*i
-		var size uint64
-		if typ := bo.Uint16(t[e+2:]); int(typ) < len(typeSize) {
-			size = typeSize[typ] * uint64(bo.Uint32(t[e+4:]))
+		if !values[s] { // an exact duplicate of another value is allowed
+			values[s] = true
+			clearing = append(clearing, s)
 		}
-		if size > 4 {
-			v := uint64(bo.Uint32(t[e+8:]))
-			if v+size > uint64(len(t)) {
-				return ErrMalformed
+	}
+	for i, c := range clearing {
+		for _, k := range keep {
+			if c.overlaps(k) {
+				return false, ErrMalformed
 			}
-			clear(t[v : v+size])
+		}
+		for _, o := range clearing[i+1:] {
+			if c.overlaps(o) {
+				return false, ErrMalformed
+			}
 		}
 	}
-	clear(t[off:min(off+2+12*n+4, uint64(len(t)))])
-	return nil
+	for _, c := range clearing {
+		clear(t[c.start:c.end])
+	}
+	end := ifd0 + 2 + 12*n0 + 4
+	copy(t[gpsEntry:end], t[gpsEntry+12:end])
+	clear(t[end-12 : end])
+	bo.PutUint16(t[ifd0:], uint16(n0-1))
+	return true, nil
 }

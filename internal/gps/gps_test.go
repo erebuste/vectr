@@ -258,3 +258,176 @@ func TestStripBadOffsets(t *testing.T) {
 		}
 	}
 }
+
+func readFixture(t *testing.T, name string) []byte {
+	t.Helper()
+	b, err := os.ReadFile(filepath.Join("testdata", name))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
+}
+
+// strip writes b to a temp file and runs Strip on it; it also checks no temp file is left.
+func strip(t *testing.T, b []byte) (changed bool, got []byte, err error) {
+	t.Helper()
+	dir := t.TempDir()
+	path := filepath.Join(dir, "f")
+	if err := os.WriteFile(path, b, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	changed, err = gps.Strip(path)
+	got, rerr := os.ReadFile(path)
+	if rerr != nil {
+		t.Fatal(rerr)
+	}
+	if entries, _ := os.ReadDir(dir); len(entries) != 1 {
+		t.Errorf("%d files left in the folder", len(entries))
+	}
+	return changed, got, err
+}
+
+// refused checks Strip fails on b and leaves it byte-identical.
+func refused(t *testing.T, name string, b []byte) {
+	t.Helper()
+	changed, got, err := strip(t, b)
+	if err == nil {
+		t.Errorf("%s: no error (changed %v)", name, changed)
+	}
+	if !bytes.Equal(got, b) {
+		t.Errorf("%s: file changed", name)
+	}
+}
+
+// jpegWith is plain.jpg with one APP1 Exif segment per tiff, right after SOI.
+func jpegWith(t *testing.T, tiffs ...[]byte) []byte {
+	t.Helper()
+	plain := readFixture(t, "plain.jpg")
+	out := append([]byte{}, plain[:2]...)
+	for _, tiff := range tiffs {
+		app1 := append([]byte("Exif\x00\x00"), tiff...)
+		out = binary.BigEndian.AppendUint16(append(out, 0xFF, 0xE1), uint16(len(app1)+2))
+		out = append(out, app1...)
+	}
+	return append(out, plain[2:]...)
+}
+
+// chain is a little-endian TIFF of n linked IFDs with no entries.
+func chain(n int) []byte {
+	le := binary.LittleEndian
+	t := make([]byte, 8+6*n)
+	copy(t, "II*\x00")
+	le.PutUint32(t[4:], 8)
+	for i := range n - 1 {
+		le.PutUint32(t[8+6*i+2:], uint32(8+6*(i+1)))
+	}
+	return t
+}
+
+// Offsets inside the block that would make Strip clear TIFF structures, and invalid TIFF
+// fields, are refused (offsets as laid out by buildTIFF).
+func TestStripRefusesBadTIFF(t *testing.T) {
+	le := binary.LittleEndian
+	u16 := func(at int, v uint16) func([]byte) { return func(b []byte) { le.PutUint16(b[at:], v) } }
+	u32 := func(at int, v uint32) func([]byte) { return func(b []byte) { le.PutUint32(b[at:], v) } }
+	for name, edits := range map[string][]func([]byte){
+		"GPS IFD aliases IFD0":     {u32(30, 8)},
+		"GPS IFD aliases IFD1":     {u32(30, 56)},
+		"GPS IFD in the header":    {u32(30, 0)},
+		"GPS value at the header":  {u32(108, 0)},
+		"GPS value in the GPS IFD": {u32(108, 74)},
+		"GPS value overlaps IFD0":  {u32(108, 40)},
+		"GPS values overlap":       {u32(132, 148)},
+		"pointer type SHORT":       {u16(24, 3)},
+		"pointer count 2":          {u32(26, 2)},
+		"GPS entry type 99":        {u16(78, 99)},
+		"GPS entry type 0":         {u16(78, 0)},
+		"IFD1 links to itself":     {u32(70, 56)},
+		"IFD1 links back to IFD0":  {u32(70, 8)},
+		"IFD1 link out of range":   {u32(70, 0xFFFFFFF0)},
+		"IFD0 overlaps the header": {u32(4, 2)},
+		"two GPS pointers":         {u16(34, 0x8825), u16(36, 4), u32(38, 1), u32(42, 74)},
+	} {
+		tiff := buildTIFF(binary.LittleEndian)
+		for _, edit := range edits {
+			edit(tiff)
+		}
+		refused(t, name, jpegWith(t, tiff))
+	}
+	refused(t, "9 linked IFDs", jpegWith(t, chain(9)))
+	if changed, _, err := strip(t, jpegWith(t, chain(8))); changed || err != nil {
+		t.Fatalf("8 linked IFDs: %v %v", changed, err)
+	}
+}
+
+// Two GPS values may share exactly the same bytes.
+func TestStripSharedValue(t *testing.T) {
+	tiff := buildTIFF(binary.LittleEndian)
+	binary.LittleEndian.PutUint32(tiff[132:], 140) // longitude points at the latitude
+	changed, got, err := strip(t, jpegWith(t, tiff))
+	if !changed || err != nil || bytes.Contains(got, latitude(binary.LittleEndian)) {
+		t.Fatalf("Strip: %v %v", changed, err)
+	}
+}
+
+func TestStripRefusesBadJPEG(t *testing.T) {
+	plain := readFixture(t, "plain.jpg")
+	sos := bytes.Index(plain, []byte{0xFF, 0xDA})
+	sosEnd := sos + 2 + int(binary.BigEndian.Uint16(plain[sos+2:]))
+	refused(t, "no SOS", plain[:sos])
+	refused(t, "nothing after the SOS header", plain[:sosEnd])
+	refused(t, "EOI before SOS", []byte{0xFF, 0xD8, 0xFF, 0xD9})
+	for name, length := range map[string]uint16{"segment length 1": 1, "segment past the end": 0xFFFF} {
+		b := jpegWith(t, buildTIFF(binary.LittleEndian))
+		binary.BigEndian.PutUint16(b[4:], length)
+		refused(t, name, b)
+	}
+}
+
+func TestStripRefusesBadPNG(t *testing.T) {
+	orig := readFixture(t, "gps.png")
+	exif := bytes.Index(orig, []byte("eXIf"))
+	idat := bytes.Index(orig, []byte("IDAT"))
+	for name, at := range map[string]int{
+		"bad eXIf CRC": exif + 4 + tiffLen,
+		"bad IDAT CRC": idat + 4 + int(binary.BigEndian.Uint32(orig[idat-4:])),
+	} {
+		b := bytes.Clone(orig)
+		b[at] ^= 0xFF
+		refused(t, name, b)
+	}
+	refused(t, "no IEND", orig[:len(orig)-12])
+}
+
+func TestStripRefusesBadWebP(t *testing.T) {
+	orig := readFixture(t, "gps.webp")
+	riff := func(extra []byte, delta int) []byte {
+		b := append(bytes.Clone(orig), extra...)
+		binary.LittleEndian.PutUint32(b[4:], uint32(len(orig)-8+delta))
+		return b
+	}
+	refused(t, "RIFF size too small", riff(nil, -2))
+	refused(t, "RIFF size too large", riff(nil, 2))
+	refused(t, "partial chunk header", riff([]byte("ABCD"), 4))
+	refused(t, "missing pad byte", riff([]byte("XXXX\x01\x00\x00\x00Z"), 9))
+}
+
+func TestStripLimitsMetadata(t *testing.T) {
+	tiffs := make([][]byte, 17)
+	for i := range tiffs {
+		tiffs[i] = chain(1)
+	}
+	refused(t, "17 EXIF blocks", jpegWith(t, tiffs...))
+	if changed, _, err := strip(t, jpegWith(t, tiffs[:16]...)); changed || err != nil {
+		t.Fatalf("16 EXIF blocks: %v %v", changed, err)
+	}
+	// A valid GPS block padded past 1 MiB, with a correct CRC.
+	orig := readFixture(t, "gps.png")
+	tiff := append(buildTIFF(binary.BigEndian), make([]byte, 1<<20)...)
+	chunk := append(binary.BigEndian.AppendUint32(nil, uint32(len(tiff))), "eXIf"...)
+	chunk = append(chunk, tiff...)
+	chunk = binary.BigEndian.AppendUint32(chunk, crc32.ChecksumIEEE(chunk[4:]))
+	exif := bytes.Index(orig, []byte("eXIf")) - 4
+	big := append(append(bytes.Clone(orig[:exif]), chunk...), orig[exif+12+tiffLen:]...)
+	refused(t, "over 1 MiB of EXIF", big)
+}
