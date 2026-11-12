@@ -91,6 +91,7 @@ func serve() error {
 	if err != nil {
 		return err
 	}
+	ln = httpapi.IdleListener(ln)
 	srv := &http.Server{
 		Handler: httpapi.New(httpapi.Deps{Store: users, Storage: st, Config: cfg, Thumbs: queue, Panel: panel, Jobs: jobRunner,
 			ImportVectr: func(ctx context.Context, zipPath string, userID int64, settings store.ServerSettings, room int64) (any, error) {
@@ -102,6 +103,7 @@ func serve() error {
 			}}),
 		ReadHeaderTimeout: 30 * time.Second,
 		IdleTimeout:       2 * time.Minute, // between keep-alive requests; bodies have their own idle limit (httpapi)
+		ConnContext:       httpapi.ConnContext,
 	}
 	jobsDone := make(chan struct{})
 	go func() { defer close(jobsDone); jobRunner.Run(ctx) }()

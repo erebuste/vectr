@@ -123,7 +123,10 @@ func New(t *testing.T, opts ...func(*httpapi.Deps)) *Env {
 	workerDone := make(chan struct{})
 	go func() { defer close(workerDone); queue.Run(workerCtx) }()
 	t.Cleanup(func() { cancel(); <-workerDone })
-	srv := httptest.NewTLSServer(httpapi.New(deps))
+	srv := httptest.NewUnstartedServer(httpapi.New(deps))
+	srv.Listener = httpapi.IdleListener(srv.Listener) // as cmd/vectr wires it
+	srv.Config.ConnContext = httpapi.ConnContext
+	srv.StartTLS()
 	jobDone := make(chan struct{})
 	go func() { defer close(jobDone); deps.Jobs.Run(workerCtx) }()
 	t.Cleanup(func() { cancel(); <-jobDone })

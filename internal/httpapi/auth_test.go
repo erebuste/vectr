@@ -496,3 +496,73 @@ func TestSlowUnlockFormHoldsNoHashSlot(t *testing.T) {
 		t.Fatalf("login while an unlock form is arriving: %d", res.StatusCode)
 	}
 }
+
+// rawConn opens a TLS connection to env and writes head.
+func rawConn(t *testing.T, env *testutil.Env, head string) net.Conn {
+	t.Helper()
+	host := strings.TrimPrefix(env.URL, "https://")
+	conn, err := tls.Dial("tcp", host, &tls.Config{InsecureSkipVerify: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { conn.Close() })
+	fmt.Fprint(conn, strings.ReplaceAll(head, "HOST", host))
+	return conn
+}
+
+// A body the handler never reads (here refused for a missing token) is still bounded: net/http
+// drains it after the reply, and the stalled sender is cut off rather than held forever.
+func TestUnreadStalledBodyIsCutOff(t *testing.T) {
+	env := testutil.New(t, func(d *httpapi.Deps) { d.BodyIdleTimeout = 200 * time.Millisecond })
+	conn := rawConn(t, env, "POST /api/upload HTTP/1.1\r\nHost: HOST\r\nAuthorization: wrong\r\nContent-Length: 1000\r\n\r\nabc")
+	conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+	br := bufio.NewReader(conn)
+	res, err := http.ReadResponse(br, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	io.Copy(io.Discard, res.Body)
+	res.Body.Close()
+	if res.StatusCode != 401 {
+		t.Fatalf("status %d", res.StatusCode)
+	}
+	if _, err := br.ReadByte(); err != io.EOF {
+		t.Fatalf("connection not closed after the idle timeout: %v", err)
+	}
+}
+
+// Chunked bodies: one large chunk arriving steadily is never cut off (progress is measured on
+// the connection, not per Read of the body); a stalled chunk is.
+func TestChunkedBodyIdleTimeout(t *testing.T) {
+	env := testutil.New(t, func(d *httpapi.Deps) { d.BodyIdleTimeout = 300 * time.Millisecond })
+	head := "POST /api/login HTTP/1.1\r\nHost: HOST\r\nX-Requested-With: vectr\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\n\r\n"
+	// The value comes last, so every byte must be read: one 2000-byte chunk, 100 bytes every
+	// 100 ms (2 s in all).
+	body := fmt.Sprintf("%2000s", `{"username":"admin","password":"wrong-wrong"}`)
+	conn := rawConn(t, env, head+"7d0\r\n")
+	for i := 0; i < len(body); i += 100 {
+		conn.Write([]byte(body[i : i+100]))
+		time.Sleep(100 * time.Millisecond)
+	}
+	fmt.Fprint(conn, "\r\n0\r\n\r\n")
+	conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+	res, err := http.ReadResponse(bufio.NewReader(conn), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res.Body.Close()
+	if res.StatusCode != 401 {
+		t.Fatalf("steady chunk: status %d, want 401 (the whole body was read)", res.StatusCode)
+	}
+
+	stalled := rawConn(t, env, head+"7d0\r\n{\"user")
+	stalled.SetReadDeadline(time.Now().Add(5 * time.Second))
+	res, err = http.ReadResponse(bufio.NewReader(stalled), nil)
+	if err != nil {
+		t.Fatalf("no reply to a stalled chunk: %v", err)
+	}
+	res.Body.Close()
+	if res.StatusCode != 400 {
+		t.Fatalf("stalled chunk: status %d", res.StatusCode)
+	}
+}
