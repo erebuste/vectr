@@ -12,7 +12,7 @@ import (
 )
 
 func (s *server) zeroFiles(w http.ResponseWriter, r *http.Request) {
-	count, err := s.Store.ZeroFileCount(r.Context())
+	count, err := s.actions.ZeroCount(r.Context())
 	if err != nil {
 		s.Logger.Printf("count zero-byte files: %v", err)
 		writeError(w, http.StatusInternalServerError, "Could not count zero-byte files.")

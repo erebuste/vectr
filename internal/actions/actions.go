@@ -205,13 +205,8 @@ func (s *Service) processFile(ctx context.Context, f store.File, kind string, pa
 	switch kind {
 	case "clear-zero":
 		if f.Size == 0 {
-			info, err := s.stat(s.storage.FilePath(f.Name))
-			if err != nil && !errors.Is(err, os.ErrNotExist) {
-				result.item(f.Name + ": could not read file information")
-				return false, nil
-			}
-			if err == nil && !info.Mode().IsRegular() {
-				result.item(f.Name + ": not a regular file")
+			if ok, why := s.clearable(f); !ok {
+				result.item(f.Name + ": " + why)
 				return false, nil
 			}
 			if err := s.remove(ctx, f); err != nil {
@@ -290,4 +285,40 @@ func (s *Service) missingThumbnail(f store.File) (bool, error) {
 		}
 	}
 	return false, nil
+}
+
+// clearable is whether clear-zero may remove f (recorded size 0): only when its bytes are
+// gone or really empty, since the recorded size can be stale. why says why not.
+func (s *Service) clearable(f store.File) (ok bool, why string) {
+	if unsafeName(f.Name) {
+		return false, "unsafe stored name"
+	}
+	info, err := s.stat(s.storage.FilePath(f.Name))
+	switch {
+	case errors.Is(err, os.ErrNotExist):
+		return true, ""
+	case err != nil:
+		return false, "could not read file information"
+	case !info.Mode().IsRegular():
+		return false, "not a regular file"
+	case info.Size() > 0:
+		return false, "not empty on disk, run Re-check file sizes"
+	}
+	return true, ""
+}
+
+// ZeroCount is how many files clear-zero would remove now: rows recorded as zero bytes,
+// checked on disk the same way the action checks them.
+func (s *Service) ZeroCount(ctx context.Context) (int, error) {
+	files, err := s.store.ZeroFiles(ctx)
+	if err != nil {
+		return 0, err
+	}
+	n := 0
+	for _, f := range files {
+		if ok, _ := s.clearable(f); ok {
+			n++
+		}
+	}
+	return n, nil
 }

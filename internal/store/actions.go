@@ -6,10 +6,13 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-func (s *Store) ZeroFileCount(ctx context.Context) (int, error) {
-	var count int
-	err := s.Pool.QueryRow(ctx, `SELECT count(*) FROM files WHERE size=0`).Scan(&count)
-	return count, err
+// ZeroFiles are the files recorded as zero bytes.
+func (s *Store) ZeroFiles(ctx context.Context) ([]File, error) {
+	rows, err := s.Pool.Query(ctx, "SELECT "+fileCols+" FROM files WHERE size = 0 ORDER BY id")
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, func(r pgx.CollectableRow) (File, error) { return scanFile(r) })
 }
 
 // VisitActionFiles reads bounded batches, releasing the connection before visit

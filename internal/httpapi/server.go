@@ -54,6 +54,7 @@ type server struct {
 	registerThrottle *Throttle // invite codes, keyed by client IP
 	uploadLimiter    *windowLimiter
 	guessLimiter     *windowLimiter
+	actions          *actions.Service
 	completing       keyedMutex // serializes completes per split upload id
 	settingsMu       sync.Mutex
 	settingsCache    *store.ServerSettings
@@ -87,7 +88,10 @@ func New(d Deps) http.Handler {
 		s.Jobs.Register("export", s.buildExport)
 		s.Jobs.Register("import-vectr", s.runVectrImport)
 		s.Jobs.Register("import-zipline", s.runZiplineImport)
-		actions.New(s.Store, s.Storage, s.Thumbs, s.Now).Register(s.Jobs)
+	}
+	s.actions = actions.New(s.Store, s.Storage, s.Thumbs, s.Now)
+	if s.Jobs != nil {
+		s.actions.Register(s.Jobs)
 	}
 	s.uploadLimiter, s.guessLimiter = newWindowLimiter(d.Now), newWindowLimiter(d.Now)
 	mux := http.NewServeMux()

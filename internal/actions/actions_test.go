@@ -63,15 +63,25 @@ func absent(t *testing.T, path string) {
 func TestClearZero(t *testing.T) {
 	e := testutil.New(t)
 	for _, name := range []string{"zero1.txt", "zero2.txt"} {
-		// Recorded size drives deletion even if the physical bytes disagree.
-		fixture(t, e, name, "other", "unexpected bytes", 0)
+		fixture(t, e, name, "other", "", 0)
 		write(t, e.Storage.ThumbPath(name), []byte("thumb"))
 		write(t, e.Storage.PreviewPath(name), []byte("preview"))
 	}
 	fixture(t, e, "keep.txt", "other", "keep", 4)
+	// The recorded size is stale: the bytes on disk are real and must survive.
+	fixture(t, e, "stale.txt", "other", "real bytes", 0)
+	if n, err := actions.New(e.Store, e.Storage, nil, e.Clock.Now).ZeroCount(context.Background()); err != nil || n != 2 {
+		t.Fatalf("preview count %d %v, want 2", n, err)
+	}
 	r := run(t, e, "clear-zero", "{}")
-	if r.Count != 2 || len(r.Items) != 2 {
+	if r.Count != 2 || len(r.Items) != 3 || r.Items[2] != "stale.txt: not empty on disk, run Re-check file sizes" {
 		t.Fatalf("result: %+v", r)
+	}
+	if b, err := os.ReadFile(e.Storage.FilePath("stale.txt")); err != nil || string(b) != "real bytes" {
+		t.Fatalf("stale.txt: %q %v", b, err)
+	}
+	if _, err := e.Store.FileByName(context.Background(), "stale.txt"); err != nil {
+		t.Fatal(err)
 	}
 	for _, name := range []string{"zero1.txt", "zero2.txt"} {
 		if _, err := e.Store.FileByName(context.Background(), name); !errors.Is(err, store.ErrNotFound) {
@@ -424,7 +434,7 @@ func TestUnsafeStoredNamesDoNotEscapeStorage(t *testing.T) {
 					t.Fatal("unsafe stored name accepted")
 				}
 			} else {
-				fixture(t, e, "later", "other", "bytes", 0)
+				fixture(t, e, "later", "other", map[string]string{"clear-zero": "", "requery-size": "bytes"}[kind], 0)
 				r, err := s.Run(context.Background(), store.Job{Kind: kind, Params: json.RawMessage(`{}`)})
 				if err != nil || r.Count != 1 || len(r.Items) < 1 || r.Items[0] != "../outside: unsafe stored name" {
 					t.Fatalf("unsafe row stopped scan: %+v %v", r, err)
@@ -444,7 +454,7 @@ func TestActionsSkipStatErrors(t *testing.T) {
 			t.Run(kind+"/"+statErr.Error(), func(t *testing.T) {
 				e := testutil.New(t)
 				bad := fixture(t, e, "unreadable", "other", "private", 0)
-				fixture(t, e, "later", "other", "bytes", 0)
+				fixture(t, e, "later", "other", map[string]string{"clear-zero": "", "requery-size": "bytes"}[kind], 0)
 				s := actions.New(e.Store, e.Storage, e.Thumbs, e.Clock.Now)
 				s.Stat = func(path string) (os.FileInfo, error) {
 					if path == e.Storage.FilePath(bad.Name) {
