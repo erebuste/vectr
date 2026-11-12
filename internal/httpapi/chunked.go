@@ -42,6 +42,9 @@ func (s *server) startUpload(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "Something went wrong.")
 		return
 	}
+	if !s.allowUpload(w, r, settings.RateLimit) {
+		return
+	}
 	opts, ok := s.uploadOptions(w, r, settings)
 	if !ok {
 		return

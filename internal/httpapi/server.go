@@ -38,9 +38,11 @@ type Deps struct {
 
 type server struct {
 	Deps
-	throttle         *Throttle  // sign-in
-	unlockThrottle   *Throttle  // password-protected files
-	registerThrottle *Throttle  // invite codes, keyed by client IP
+	throttle         *Throttle // sign-in
+	unlockThrottle   *Throttle // password-protected files
+	registerThrottle *Throttle // invite codes, keyed by client IP
+	uploadLimiter    *windowLimiter
+	guessLimiter     *windowLimiter
 	completing       keyedMutex // serializes completes per split upload id
 	settingsMu       sync.Mutex
 	settingsCache    *store.ServerSettings
@@ -63,6 +65,7 @@ func New(d Deps) http.Handler {
 		d.Convert = convert.Image
 	}
 	s := &server{Deps: d, throttle: NewThrottle(d.Now), unlockThrottle: NewThrottle(d.Now), registerThrottle: NewThrottle(d.Now)}
+	s.uploadLimiter, s.guessLimiter = newWindowLimiter(d.Now), newWindowLimiter(d.Now)
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", s.healthz)
 	mux.HandleFunc("POST /api/login", requireXHR(s.login))
@@ -128,6 +131,13 @@ func (p panelFallback) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if settings.MaxUploadBytes < 1 { // settings could not be read: the route is unknown
 		plain(w, http.StatusInternalServerError, "Something went wrong.")
 		return
+	}
+	if under(r.URL.Path, settings.Route) {
+		var ok bool
+		w, ok = p.srv.limitFileRoute(w, r, settings.RateLimit)
+		if !ok {
+			return
+		}
 	}
 	if name, ok := routeName(r.URL.EscapedPath(), settings.Route); ok {
 		switch r.Method {
