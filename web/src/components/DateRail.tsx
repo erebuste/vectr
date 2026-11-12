@@ -1,5 +1,5 @@
 import { useEffect, useRef } from "react"
-import { Button } from "@/components/ui/button"
+import { ScrollArea } from "@/components/ui/scroll-area"
 
 function monthTitle(key: string): string {
   const [year, month] = key.split("-").map(Number)
@@ -29,7 +29,7 @@ export function DateRail({
   const railRef = useRef<HTMLElement>(null)
 
   useEffect(() => {
-    const rail = railRef.current
+    const rail = railRef.current?.closest<HTMLElement>("[data-slot=scroll-area-viewport]")
     if (!rail || !active) return
     const item = document.getElementById(`rail-${active}`)
     if (!item) return
@@ -41,29 +41,28 @@ export function DateRail({
   }, [active])
 
   return (
-    <nav
-      ref={railRef}
-      aria-label="Months"
-      className="sticky top-6 flex max-h-[calc(100svh-3rem)] w-36 shrink-0 flex-col gap-4 self-start overflow-y-auto"
-    >
-      {byYear(months).map((year) => (
-        <div key={year.year} className="flex flex-col gap-1">
-          <p className="px-2.5 text-xs font-medium text-muted-foreground">{year.year}</p>
-          {year.months.map((month) => (
-            <Button
-              key={month.key}
-              id={`rail-${month.key}`}
-              variant="ghost"
-              size="sm"
-              className="justify-start aria-[current=true]:bg-muted"
-              aria-current={month.key === active ? true : undefined}
-              onClick={() => onJump(month.key)}
-            >
-              {monthTitle(month.key)}
-            </Button>
-          ))}
-        </div>
-      ))}
-    </nav>
+    <ScrollArea className="sticky top-6 w-36 shrink-0 self-start *:data-[slot=scroll-area-viewport]:max-h-[calc(100svh-3rem)]">
+      <nav ref={railRef} aria-label="Months" className="flex flex-col gap-4 pr-3">
+        {byYear(months).map((year) => (
+          <div key={year.year} className="flex flex-col gap-1">
+            <p className="pl-3 text-xs font-medium tracking-wide text-muted-foreground">{year.year}</p>
+            <div className="flex flex-col border-l">
+              {year.months.map((month) => (
+                <button
+                  key={month.key}
+                  id={`rail-${month.key}`}
+                  type="button"
+                  aria-current={month.key === active ? true : undefined}
+                  onClick={() => onJump(month.key)}
+                  className="-ml-px border-l-2 border-transparent py-1 pl-3 text-left text-sm text-muted-foreground transition-colors outline-none hover:text-foreground focus-visible:text-foreground focus-visible:underline aria-[current=true]:border-primary aria-[current=true]:font-medium aria-[current=true]:text-foreground"
+                >
+                  {monthTitle(month.key)}
+                </button>
+              ))}
+            </div>
+          </div>
+        ))}
+      </nav>
+    </ScrollArea>
   )
 }

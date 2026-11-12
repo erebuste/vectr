@@ -15,11 +15,31 @@ import { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle }
 import { Field, FieldDescription, FieldError, FieldGroup, FieldLabel } from "@/components/ui/field"
 import { Input } from "@/components/ui/input"
 import { Skeleton } from "@/components/ui/skeleton"
+import { ChoiceSelect } from "@/components/ChoiceSelect"
 import { api } from "@/lib/api"
 import { errorText, formatExtList, parseExtList, type ServerSettings } from "@/lib/settings"
 
-const selectClass =
-  "h-8 w-full rounded-lg border border-input bg-transparent px-2.5 text-sm outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 dark:bg-input/30"
+// Labels here differ from the shared per-upload lists in lib/choices.ts, so they stay local.
+const NAME_FORMAT_CHOICES = [
+  { value: "random", label: "Random" },
+  { value: "date", label: "Date" },
+  { value: "filename", label: "File name" },
+  { value: "gfycat", label: "Gfycat" },
+]
+
+const SEPARATOR_CHOICES = [
+  { value: "-", label: "Hyphen (-)" },
+  { value: "_", label: "Underscore (_)" },
+  { value: ".", label: "Dot (.)" },
+  { value: "", label: "None" },
+]
+
+const CONVERT_CHOICES = [
+  { value: "png", label: "PNG" },
+  { value: "jpg", label: "JPEG" },
+  { value: "webp", label: "WebP" },
+  { value: "off", label: "Off" },
+]
 
 type FieldKey =
   | "route"
@@ -336,18 +356,13 @@ export function FilesSettings() {
             </Field>
             <Field data-invalid={errors.nameFormat !== "" || undefined}>
               <FieldLabel htmlFor="name-format">Default name format</FieldLabel>
-              <select
+              <ChoiceSelect
                 id="name-format"
-                className={selectClass}
                 value={nameFormat}
+                onValueChange={setNameFormat}
+                choices={NAME_FORMAT_CHOICES}
                 aria-invalid={errors.nameFormat !== "" || undefined}
-                onChange={(event) => setNameFormat(event.target.value)}
-              >
-                <option value="random">Random</option>
-                <option value="date">Date</option>
-                <option value="filename">File name</option>
-                <option value="gfycat">Gfycat</option>
-              </select>
+              />
               <FieldError>{errors.nameFormat}</FieldError>
             </Field>
             <Field data-invalid={errors.datePattern !== "" || undefined}>
@@ -378,34 +393,24 @@ export function FilesSettings() {
             </Field>
             <Field data-invalid={errors.wordSeparator !== "" || undefined}>
               <FieldLabel htmlFor="word-separator">Gfycat separator</FieldLabel>
-              <select
+              <ChoiceSelect
                 id="word-separator"
-                className={selectClass}
                 value={wordSeparator}
+                onValueChange={setWordSeparator}
                 aria-invalid={errors.wordSeparator !== "" || undefined}
-                onChange={(event) => setWordSeparator(event.target.value)}
-              >
-                <option value="-">Hyphen (-)</option>
-                <option value="_">Underscore (_)</option>
-                <option value=".">Dot (.)</option>
-                <option value="">None</option>
-              </select>
+                choices={SEPARATOR_CHOICES}
+              />
               <FieldError>{errors.wordSeparator}</FieldError>
             </Field>
             <Field data-invalid={errors.convert !== "" || undefined}>
               <FieldLabel htmlFor="convert-target">Default conversion</FieldLabel>
-              <select
+              <ChoiceSelect
                 id="convert-target"
-                className={selectClass}
                 value={convert}
+                onValueChange={setConvert}
+                choices={CONVERT_CHOICES}
                 aria-invalid={errors.convert !== "" || undefined}
-                onChange={(event) => setConvert(event.target.value)}
-              >
-                <option value="png">PNG</option>
-                <option value="jpg">JPEG</option>
-                <option value="webp">WebP</option>
-                <option value="off">Off</option>
-              </select>
+              />
               <FieldError>{errors.convert}</FieldError>
             </Field>
           </FieldGroup>

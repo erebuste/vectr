@@ -16,12 +16,15 @@ import { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle }
 import { Field, FieldDescription, FieldGroup, FieldLabel } from "@/components/ui/field"
 import { Input } from "@/components/ui/input"
 import { Skeleton } from "@/components/ui/skeleton"
+import { ChoiceSelect } from "@/components/ChoiceSelect"
 import { api, type Session } from "@/lib/api"
+import { convertChoices, keepNameChoices, nameFormatChoices, withDefault } from "@/lib/choices"
 import { errorText } from "@/lib/settings"
 import { downloadSxcu } from "@/lib/sxcu"
 
-const selectClass =
-  "h-8 w-full rounded-lg border border-input bg-transparent px-2.5 text-sm outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 dark:bg-input/30"
+const FORMAT_CHOICES = withDefault("Default", nameFormatChoices)
+const CONVERT_CHOICES = withDefault("Default", convertChoices)
+const KEEP_CHOICES = withDefault("Default", keepNameChoices)
 
 type Settings = {
   nameFormat?: string
@@ -296,33 +299,21 @@ export function Uploaders() {
               </Field>
               <Field>
                 <FieldLabel htmlFor="uploader-name-format">Name format</FieldLabel>
-                <select
+                <ChoiceSelect
                   id="uploader-name-format"
-                  className={selectClass}
                   value={draft.nameFormat}
-                  onChange={(event) => setDraft({ ...draft, nameFormat: event.target.value })}
-                >
-                  <option value="">Default</option>
-                  <option value="random">Random</option>
-                  <option value="date">Date</option>
-                  <option value="filename">Use file name</option>
-                  <option value="gfycat">Gfycat</option>
-                </select>
+                  onValueChange={(value) => setDraft({ ...draft, nameFormat: value })}
+                  choices={FORMAT_CHOICES}
+                />
               </Field>
               <Field>
                 <FieldLabel htmlFor="uploader-convert">Convert</FieldLabel>
-                <select
+                <ChoiceSelect
                   id="uploader-convert"
-                  className={selectClass}
                   value={draft.convert}
-                  onChange={(event) => setDraft({ ...draft, convert: event.target.value })}
-                >
-                  <option value="">Default</option>
-                  <option value="off">Off</option>
-                  <option value="png">PNG</option>
-                  <option value="jpg">JPG</option>
-                  <option value="webp">WebP</option>
-                </select>
+                  onValueChange={(value) => setDraft({ ...draft, convert: value })}
+                  choices={CONVERT_CHOICES}
+                />
               </Field>
               <Field>
                 <FieldLabel htmlFor="uploader-max-views">Max views</FieldLabel>
@@ -336,32 +327,21 @@ export function Uploaders() {
               </Field>
               <Field>
                 <FieldLabel htmlFor="uploader-domain">Domain</FieldLabel>
-                <select
+                <ChoiceSelect
                   id="uploader-domain"
-                  className={selectClass}
                   value={draft.domain}
-                  onChange={(event) => setDraft({ ...draft, domain: event.target.value })}
-                >
-                  <option value="">Default</option>
-                  {origins.map((origin) => (
-                    <option key={origin} value={origin}>
-                      {origin}
-                    </option>
-                  ))}
-                </select>
+                  onValueChange={(value) => setDraft({ ...draft, domain: value })}
+                  choices={[{ value: "", label: "Default" }, ...origins.map((origin) => ({ value: origin, label: origin }))]}
+                />
               </Field>
               <Field>
                 <FieldLabel htmlFor="uploader-keep-name">Keep original name</FieldLabel>
-                <select
+                <ChoiceSelect
                   id="uploader-keep-name"
-                  className={selectClass}
                   value={draft.keepName}
-                  onChange={(event) => setDraft({ ...draft, keepName: event.target.value })}
-                >
-                  <option value="">Default</option>
-                  <option value="on">On</option>
-                  <option value="off">Off</option>
-                </select>
+                  onValueChange={(value) => setDraft({ ...draft, keepName: value })}
+                  choices={KEEP_CHOICES}
+                />
               </Field>
               <Field>
                 <FieldLabel htmlFor="uploader-expires">Expiry</FieldLabel>

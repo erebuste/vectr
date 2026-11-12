@@ -6,11 +6,10 @@ import { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle }
 import { Field, FieldDescription, FieldGroup, FieldLabel } from "@/components/ui/field"
 import { Input } from "@/components/ui/input"
 import { Skeleton } from "@/components/ui/skeleton"
+import { ChoiceSelect } from "@/components/ChoiceSelect"
 import { api, type Session } from "@/lib/api"
+import { convertChoices, keepNameChoices, nameFormatChoices, withDefault } from "@/lib/choices"
 import { errorText } from "@/lib/settings"
-
-const selectClass =
-  "h-8 w-full rounded-lg border border-input bg-transparent px-2.5 text-sm outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 dark:bg-input/30"
 
 type Group = {
   nameFormat: string
@@ -43,39 +42,9 @@ function groupBody(group: Group): DefaultsWire {
   return body
 }
 
-function formatOptions() {
-  return (
-    <>
-      <option value="">Server default</option>
-      <option value="random">Random</option>
-      <option value="date">Date</option>
-      <option value="filename">Use file name</option>
-      <option value="gfycat">Gfycat</option>
-    </>
-  )
-}
-
-function convertOptions() {
-  return (
-    <>
-      <option value="">Server default</option>
-      <option value="off">Off</option>
-      <option value="png">PNG</option>
-      <option value="jpg">JPG</option>
-      <option value="webp">WebP</option>
-    </>
-  )
-}
-
-function keepOptions() {
-  return (
-    <>
-      <option value="">Server default</option>
-      <option value="on">On</option>
-      <option value="off">Off</option>
-    </>
-  )
-}
+const FORMAT_CHOICES = withDefault("Server default", nameFormatChoices)
+const CONVERT_CHOICES = withDefault("Server default", convertChoices)
+const KEEP_CHOICES = withDefault("Server default", keepNameChoices)
 
 function GroupFields({
   prefix,
@@ -90,36 +59,30 @@ function GroupFields({
     <>
       <Field>
         <FieldLabel htmlFor={`${prefix}-name-format`}>Name format</FieldLabel>
-        <select
+        <ChoiceSelect
           id={`${prefix}-name-format`}
-          className={selectClass}
           value={group.nameFormat}
-          onChange={(event) => onChange({ ...group, nameFormat: event.target.value })}
-        >
-          {formatOptions()}
-        </select>
+          onValueChange={(value) => onChange({ ...group, nameFormat: value })}
+          choices={FORMAT_CHOICES}
+        />
       </Field>
       <Field>
         <FieldLabel htmlFor={`${prefix}-convert`}>Convert</FieldLabel>
-        <select
+        <ChoiceSelect
           id={`${prefix}-convert`}
-          className={selectClass}
           value={group.convert}
-          onChange={(event) => onChange({ ...group, convert: event.target.value })}
-        >
-          {convertOptions()}
-        </select>
+          onValueChange={(value) => onChange({ ...group, convert: value })}
+          choices={CONVERT_CHOICES}
+        />
       </Field>
       <Field>
         <FieldLabel htmlFor={`${prefix}-keep-name`}>Keep original name</FieldLabel>
-        <select
+        <ChoiceSelect
           id={`${prefix}-keep-name`}
-          className={selectClass}
           value={group.keepName}
-          onChange={(event) => onChange({ ...group, keepName: event.target.value })}
-        >
-          {keepOptions()}
-        </select>
+          onValueChange={(value) => onChange({ ...group, keepName: value })}
+          choices={KEEP_CHOICES}
+        />
         <FieldDescription>On, a download uses the name the file was uploaded with.</FieldDescription>
       </Field>
     </>
@@ -272,19 +235,15 @@ export function Settings() {
                 ) : null}
                 <Field>
                   <FieldLabel htmlFor="default-domain">Default domain</FieldLabel>
-                  <select
+                  <ChoiceSelect
                     id="default-domain"
-                    className={selectClass}
                     value={domain}
-                    onChange={(event) => setDomain(event.target.value)}
-                  >
-                    <option value="">Server default</option>
-                    {origins.map((origin) => (
-                      <option key={origin} value={origin}>
-                        {origin}
-                      </option>
-                    ))}
-                  </select>
+                    onValueChange={setDomain}
+                    choices={[
+                      { value: "", label: "Server default" },
+                      ...origins.map((origin) => ({ value: origin, label: origin })),
+                    ]}
+                  />
                   <FieldDescription>
                     Links use this domain. It is saved only when you change this list. Server default follows the primary
                     domain. App uploads and manual uploads share it.

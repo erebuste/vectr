@@ -5,13 +5,16 @@ import { Button } from "@/components/ui/button"
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
 import { Field, FieldDescription, FieldError, FieldGroup, FieldLabel } from "@/components/ui/field"
 import { Input } from "@/components/ui/input"
+import { ChoiceSelect } from "@/components/ChoiceSelect"
 import { ApiError, api, type Session } from "@/lib/api"
+import { convertChoices, keepNameChoices, nameFormatChoices, withDefault } from "@/lib/choices"
 import { formatBytes } from "@/lib/format"
 import { errorText as settingsError } from "@/lib/settings"
 import { configureUpload, uploadFile, type UploadOptions } from "@/lib/upload"
 
-const selectClass =
-  "h-8 w-full rounded-lg border border-input bg-transparent px-2.5 text-sm outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 dark:bg-input/30"
+const FORMAT_CHOICES = withDefault("Default", nameFormatChoices)
+const CONVERT_CHOICES = withDefault("Default", convertChoices)
+const KEEP_CHOICES = withDefault("Default", keepNameChoices)
 
 type RowState = "queued" | "uploading" | "done" | "error"
 
@@ -178,65 +181,35 @@ export function Upload() {
           <FieldGroup>
             <Field>
               <FieldLabel htmlFor="batch-name-format">Name format</FieldLabel>
-              <select
+              <ChoiceSelect
                 id="batch-name-format"
-                className={selectClass}
                 value={nameFormat}
-                onChange={(event) => setNameFormat(event.target.value)}
-              >
-                <option value="">Default</option>
-                <option value="random">Random</option>
-                <option value="date">Date</option>
-                <option value="filename">Use file name</option>
-                <option value="gfycat">Gfycat</option>
-              </select>
+                onValueChange={setNameFormat}
+                choices={FORMAT_CHOICES}
+              />
             </Field>
             <Field>
               <FieldLabel htmlFor="batch-convert">Convert</FieldLabel>
-              <select
-                id="batch-convert"
-                className={selectClass}
-                value={convert}
-                onChange={(event) => setConvert(event.target.value)}
-              >
-                <option value="">Default</option>
-                <option value="off">Off</option>
-                <option value="png">PNG</option>
-                <option value="jpg">JPG</option>
-                <option value="webp">WebP</option>
-              </select>
+              <ChoiceSelect id="batch-convert" value={convert} onValueChange={setConvert} choices={CONVERT_CHOICES} />
             </Field>
             <Field>
               <FieldLabel htmlFor="batch-keep-name">Keep original name</FieldLabel>
-              <select
-                id="batch-keep-name"
-                className={selectClass}
-                value={keepName}
-                onChange={(event) => setKeepName(event.target.value)}
-              >
-                <option value="">Default</option>
-                <option value="on">On</option>
-                <option value="off">Off</option>
-              </select>
+              <ChoiceSelect id="batch-keep-name" value={keepName} onValueChange={setKeepName} choices={KEEP_CHOICES} />
             </Field>
             <Field>
               <FieldLabel htmlFor="batch-domain">Domain</FieldLabel>
-              <select
+              <ChoiceSelect
                 id="batch-domain"
-                className={selectClass}
                 value={domain}
-                onChange={(event) => setDomain(event.target.value)}
-              >
-                <option value="">Default</option>
-                {(session.domains.some((item) => item.origin === domain) || domain === ""
-                  ? session.domains
-                  : [{ origin: domain, isPrimary: false, createdAt: "" }, ...session.domains]
-                ).map((item) => (
-                  <option key={item.origin} value={item.origin}>
-                    {item.origin}
-                  </option>
-                ))}
-              </select>
+                onValueChange={setDomain}
+                choices={[
+                  { value: "", label: "Default" },
+                  ...(session.domains.some((item) => item.origin === domain) || domain === ""
+                    ? session.domains
+                    : [{ origin: domain, isPrimary: false, createdAt: "" }, ...session.domains]
+                  ).map((item) => ({ value: item.origin, label: item.origin })),
+                ]}
+              />
               <FieldDescription>Default uses your saved domain.</FieldDescription>
             </Field>
             <Field data-invalid={formError !== "" || undefined}>

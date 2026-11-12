@@ -16,6 +16,7 @@ import { Field, FieldError, FieldGroup, FieldLabel } from "@/components/ui/field
 import { Input } from "@/components/ui/input"
 import { Skeleton } from "@/components/ui/skeleton"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
+import { ChoiceSelect } from "@/components/ChoiceSelect"
 import { api, type Session } from "@/lib/api"
 import { formatBytes } from "@/lib/format"
 import { errorText } from "@/lib/settings"
@@ -24,6 +25,11 @@ import { FilesSettings } from "@/pages/admin/FilesSettings"
 import { Imports } from "@/pages/admin/Imports"
 import { RateLimit } from "@/pages/admin/RateLimit"
 import { ServerActions } from "@/pages/admin/ServerActions"
+
+const ROLE_CHOICES = [
+  { value: "user", label: "user" },
+  { value: "admin", label: "admin" },
+]
 
 type PanelUser = {
   id: number
@@ -265,15 +271,14 @@ export function Admin({ session }: { session: Session }) {
                 <tr key={user.id} className="border-b align-middle">
                   <td className="py-2">{user.username}</td>
                   <td className="py-2">
-                    <select
-                      className="h-8 rounded-lg border border-input bg-transparent px-2"
+                    <ChoiceSelect
+                      size="sm"
+                      className="w-28"
                       aria-label={`Role for ${user.username}`}
                       value={user.role}
-                      onChange={(event) => changeRole(user, event.target.value)}
-                    >
-                      <option value="user">user</option>
-                      <option value="admin">admin</option>
-                    </select>
+                      onValueChange={(value) => changeRole(user, value)}
+                      choices={ROLE_CHOICES}
+                    />
                   </td>
                   <td className="py-2">{user.files}</td>
                   <td className="py-2">{formatBytes(user.bytes)}</td>
