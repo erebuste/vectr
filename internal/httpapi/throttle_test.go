@@ -85,3 +85,19 @@ func TestThrottleRefusesNewKeysWhenFull(t *testing.T) {
 	}
 	fail(t, th, "a") // known keys still work
 }
+
+// A full map recovers by itself once its entries expire, with no other traffic to sweep it.
+func TestThrottleFullMapRecoversAfterExpiry(t *testing.T) {
+	c := &fakeClock{t: time.Unix(1e9, 0)}
+	th := NewThrottle(c.now)
+	th.maxKeys = 2
+	fail(t, th, "a")
+	fail(t, th, "b")
+	if _, ok := th.Begin("c"); ok {
+		t.Fatal("admitted past the cap")
+	}
+	c.advance(throttleMax + time.Second)
+	if _, ok := th.Begin("c"); !ok {
+		t.Fatal("still full after every entry expired")
+	}
+}

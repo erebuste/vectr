@@ -24,12 +24,13 @@ type attempt struct {
 // password is checked, so parallel requests cannot all slip past the limit.
 // In memory: a restart clears it.
 type Throttle struct {
-	now     func() time.Time
-	mu      sync.Mutex
-	m       map[string]*attempt
-	maxKeys int           // new keys are refused while this many are tracked
-	free    int           // failures allowed before the first lock
-	max     time.Duration // longest lock
+	now       func() time.Time
+	mu        sync.Mutex
+	m         map[string]*attempt
+	maxKeys   int           // new keys are refused while this many are tracked
+	free      int           // failures allowed before the first lock
+	max       time.Duration // longest lock
+	lastSweep time.Time
 }
 
 func NewThrottle(now func() time.Time) *Throttle {
@@ -43,6 +44,9 @@ func (t *Throttle) Begin(key string) (wait time.Duration, ok bool) {
 	defer t.mu.Unlock()
 	a := t.m[key]
 	if a == nil {
+		if len(t.m) >= t.maxKeys {
+			t.sweep(t.now()) // a full map must recover once its entries expire, even with no other traffic
+		}
 		if len(t.m) >= t.maxKeys {
 			return throttleBase, false
 		}
@@ -93,7 +97,16 @@ func (t *Throttle) finish(key string, success, count bool) {
 			}
 		}
 	}
-	// Sweep keys idle for longer than the longest lock.
+	t.sweep(now)
+}
+
+// sweep drops keys idle for longer than the longest lock. It walks the whole map, so at most
+// once a second.
+func (t *Throttle) sweep(now time.Time) {
+	if now.Sub(t.lastSweep) < time.Second {
+		return
+	}
+	t.lastSweep = now
 	for k, a := range t.m {
 		if a.inflight == 0 && now.Sub(a.lockedUntil) > t.max && now.Sub(a.lastFail) > t.max {
 			delete(t.m, k)
