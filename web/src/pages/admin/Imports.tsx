@@ -1,4 +1,5 @@
 import { useState, type FormEvent } from "react"
+import { Link } from "react-router"
 import { Alert, AlertDescription } from "@/components/ui/alert"
 import {
   AlertDialog,
@@ -236,7 +237,13 @@ export function Imports() {
       <Card>
         <CardHeader>
           <CardTitle>Import from Zipline</CardTitle>
-          <CardDescription>Run a dry run first. The real import uses the same report and leaves Zipline unchanged.</CardDescription>
+          <CardDescription>
+            Run a dry run first. The real import uses the same report and leaves Zipline unchanged. To restore a Vectr export, use{" "}
+            <Link to="/exports" className="underline underline-offset-4 hover:text-foreground">
+              Exports → Import
+            </Link>
+            .
+          </CardDescription>
         </CardHeader>
         <form onSubmit={onDryRun} className="contents" autoComplete="off">
           <CardContent>
