@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react"
-import { BrowserRouter, Navigate, Route, Routes, useOutletContext } from "react-router"
+import { createBrowserRouter, Navigate, RouterProvider, useOutletContext } from "react-router"
 import { Layout } from "@/components/Layout"
 import { api, type Session } from "@/lib/api"
 import { Admin } from "@/pages/Admin"
@@ -39,29 +39,30 @@ function RequireAuth() {
     }
   }, [])
 
-  if (!ready) return null
+  if (!ready) return <Layout session={null} />
   if (session === null) return <Navigate to="/login" replace />
   return <Layout session={session} />
 }
 
+const router = createBrowserRouter([
+  { path: "/login", element: <Login /> },
+  { path: "/register", element: <Register /> },
+  {
+    element: <RequireAuth />,
+    children: [
+      { index: true, element: <Navigate to="/files" replace /> },
+      { path: "/files", element: <Files /> },
+      { path: "/upload", element: <Upload /> },
+      { path: "/uploaders", element: <Uploaders /> },
+      { path: "/exports", element: <Exports /> },
+      { path: "/stats", element: <Stats /> },
+      { path: "/settings", element: <Settings /> },
+      { path: "/admin", element: <AdminPage /> },
+    ],
+  },
+  { path: "*", element: <Navigate to="/files" replace /> },
+])
+
 export default function App() {
-  return (
-    <BrowserRouter>
-      <Routes>
-        <Route path="/login" element={<Login />} />
-        <Route path="/register" element={<Register />} />
-        <Route element={<RequireAuth />}>
-          <Route index element={<Navigate to="/files" replace />} />
-          <Route path="/files" element={<Files />} />
-          <Route path="/upload" element={<Upload />} />
-          <Route path="/uploaders" element={<Uploaders />} />
-          <Route path="/exports" element={<Exports />} />
-          <Route path="/stats" element={<Stats />} />
-          <Route path="/settings" element={<Settings />} />
-          <Route path="/admin" element={<AdminPage />} />
-        </Route>
-        <Route path="*" element={<Navigate to="/files" replace />} />
-      </Routes>
-    </BrowserRouter>
-  )
+  return <RouterProvider router={router} />
 }
