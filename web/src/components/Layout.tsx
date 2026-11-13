@@ -1,4 +1,4 @@
-import { useState } from "react"
+import { useEffect, useState } from "react"
 import { NavLink, Outlet, useLocation, useNavigate } from "react-router"
 import {
   ChevronsUpDownIcon,
@@ -34,6 +34,7 @@ import {
   SidebarMenuItem,
   SidebarProvider,
   SidebarRail,
+  useSidebar,
 } from "@/components/ui/sidebar"
 import { Skeleton } from "@/components/ui/skeleton"
 import { TooltipProvider } from "@/components/ui/tooltip"
@@ -74,6 +75,16 @@ function NavGroup({ label, items }: { label?: string; items: Entry[] }) {
   )
 }
 
+// The mobile drawer covers the page, so close it once a navigation lands.
+function CloseOnNavigate() {
+  const { pathname } = useLocation()
+  const { setOpenMobile } = useSidebar()
+  useEffect(() => {
+    setOpenMobile(false)
+  }, [pathname, setOpenMobile])
+  return null
+}
+
 function sidebarOpenDefault() {
   return !/(?:^|;\s*)sidebar_state=false/.test(document.cookie)
 }
@@ -100,6 +111,7 @@ export function Layout({ session }: { session: Session | null }) {
   return (
     <TooltipProvider>
       <SidebarProvider defaultOpen={sidebarOpenDefault()}>
+        <CloseOnNavigate />
         <Sidebar collapsible="icon">
           <SidebarHeader>
             <div className="flex h-8 items-center gap-2 px-2">
@@ -112,8 +124,10 @@ export function Layout({ session }: { session: Session | null }) {
             </div>
           </SidebarHeader>
           <SidebarContent>
-            <NavGroup items={main} />
-            <NavGroup label="Account" items={account} />
+            <nav aria-label="Main">
+              <NavGroup items={main} />
+              <NavGroup label="Account" items={account} />
+            </nav>
           </SidebarContent>
           <SidebarFooter>
             {session ? (
