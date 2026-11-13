@@ -29,7 +29,7 @@ destroy() {
 		export COMPOSE_PROJECT_NAME="$2"
 		docker compose down -v --remove-orphans >/dev/null 2>&1 || true
 		docker compose run --rm --no-deps -T --entrypoint sh vectr -c 'rm -rf /data/* /data/.[!.]*' >/dev/null 2>&1 || true
-		docker compose run --rm --no-deps -T --entrypoint sh db -c 'rm -rf /var/lib/postgresql/data/* /var/lib/postgresql/data/.[!.]*' >/dev/null 2>&1 || true
+		docker compose run --rm --no-deps -T --entrypoint sh db -c 'rm -rf /var/lib/postgresql/* /var/lib/postgresql/.[!.]*' >/dev/null 2>&1 || true
 		docker compose down -v --remove-orphans >/dev/null 2>&1 || true
 	)
 }
