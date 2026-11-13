@@ -110,22 +110,22 @@ export function Invites() {
             </Field>
             </FieldGroup>
             <ScrollArea className="w-full">
-              <table className="w-full text-sm">
+              <table className="w-full min-w-[30rem] text-sm">
                 <thead>
                   <tr className="border-b text-left">
-                    <th className="py-2 font-medium">Code</th>
-                    <th className="py-2 font-medium">Expires</th>
-                    <th className="py-2 font-medium">Used by</th>
-                    <th className="py-2 font-medium"></th>
+                    <th className="px-3 py-2 font-medium">Code</th>
+                    <th className="px-3 py-2 font-medium">Expires</th>
+                    <th className="px-3 py-2 font-medium">Used by</th>
+                    <th className="px-3 py-2 font-medium"></th>
                   </tr>
                 </thead>
                 <tbody>
                   {invites.map((invite) => (
                     <tr key={invite.code} className="border-b">
-                      <td className="py-2 font-mono">{invite.code}</td>
-                      <td className="py-2">{when(invite.expiresAt)}</td>
-                      <td className="py-2">{invite.usedBy ?? "Unused"}</td>
-                      <td className="py-2">
+                      <td className="px-3 py-2 font-mono">{invite.code}</td>
+                      <td className="px-3 py-2">{when(invite.expiresAt)}</td>
+                      <td className="px-3 py-2">{invite.usedBy ?? "Unused"}</td>
+                      <td className="px-3 py-2">
                         <div className="flex gap-2">
                           <Button type="button" variant="outline" onClick={() => copyInvite(invite.code)}>
                             Copy link

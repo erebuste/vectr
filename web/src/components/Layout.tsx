@@ -165,7 +165,7 @@ export function Layout({ session }: { session: Session | null }) {
               <Skeleton className="h-12 w-full" />
             )}
           </SidebarFooter>
-          <SidebarRail />
+          <SidebarRail aria-hidden />
         </Sidebar>
         <SidebarInset className="min-w-0">
           {session ? (

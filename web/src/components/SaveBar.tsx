@@ -32,7 +32,7 @@ export function SaveBar({
   return (
     <div
       role="status"
-      className="sticky bottom-4 z-10 flex items-center gap-3 rounded-xl border bg-popover px-4 py-3 shadow-lg"
+      className="sticky bottom-0 z-10 -mx-4 -mb-4 flex items-center gap-3 border-t bg-background px-4 py-3 md:-mx-6 md:-mb-6 md:px-6"
     >
       <p className={error ? "min-w-0 flex-1 text-sm text-destructive" : "min-w-0 flex-1 text-sm text-muted-foreground"}>
         {status}

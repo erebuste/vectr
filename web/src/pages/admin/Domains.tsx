@@ -112,20 +112,20 @@ export function Domains() {
             </Alert>
           ) : null}
           <ScrollArea className="w-full">
-            <table className="w-full text-sm">
+            <table className="w-full min-w-[26rem] text-sm">
               <thead>
                 <tr className="border-b text-left">
-                  <th className="py-2 font-medium">Domain</th>
-                  <th className="py-2 font-medium">Primary</th>
-                  <th className="py-2 font-medium">Actions</th>
+                  <th className="px-3 py-2 font-medium">Domain</th>
+                  <th className="px-3 py-2 font-medium">Primary</th>
+                  <th className="px-3 py-2 font-medium">Actions</th>
                 </tr>
               </thead>
               <tbody>
                 {domains.map((domain) => (
                   <tr key={domain.origin} className="border-b">
-                    <td className="py-2 font-mono">{domain.origin}</td>
-                    <td className="py-2">{domain.isPrimary ? "Primary" : ""}</td>
-                    <td className="py-2">
+                    <td className="px-3 py-2 font-mono">{domain.origin}</td>
+                    <td className="px-3 py-2">{domain.isPrimary ? "Primary" : ""}</td>
+                    <td className="px-3 py-2">
                       <div className="flex flex-wrap gap-2">
                         <Button
                           type="button"

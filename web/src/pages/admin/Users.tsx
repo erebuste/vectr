@@ -63,6 +63,7 @@ function PasswordCell({
     <div className="flex gap-2">
       <Input
         type="password"
+        className="min-w-40"
         autoComplete="new-password"
         aria-label={`New password for ${username}`}
         value={password}
@@ -171,22 +172,22 @@ export function Users({ session }: { session: Session }) {
             </Alert>
           ) : null}
           <ScrollArea className="w-full">
-<table className="w-full text-sm">
+<table className="w-full min-w-[46rem] text-sm">
             <thead>
               <tr className="border-b text-left">
-                <th className="py-2 font-medium">Name</th>
-                <th className="py-2 font-medium">Role</th>
-                <th className="py-2 font-medium">Files</th>
-                <th className="py-2 font-medium">Storage</th>
-                <th className="py-2 font-medium">Password</th>
-                <th className="py-2 font-medium">Delete</th>
+                <th className="px-3 py-2 font-medium">Name</th>
+                <th className="px-3 py-2 font-medium">Role</th>
+                <th className="px-3 py-2 font-medium">Files</th>
+                <th className="px-3 py-2 font-medium">Storage</th>
+                <th className="px-3 py-2 font-medium">Password</th>
+                <th className="px-3 py-2 font-medium">Delete</th>
               </tr>
             </thead>
             <tbody>
               {users.map((user) => (
                 <tr key={user.id} className="border-b align-middle">
-                  <td className="py-2">{user.username}</td>
-                  <td className="py-2">
+                  <td className="px-3 py-2">{user.username}</td>
+                  <td className="px-3 py-2">
                     <ChoiceSelect
                       size="sm"
                       className="w-28"
@@ -196,12 +197,12 @@ export function Users({ session }: { session: Session }) {
                       choices={ROLE_CHOICES}
                     />
                   </td>
-                  <td className="py-2">{user.files}</td>
-                  <td className="py-2">{formatBytes(user.bytes)}</td>
-                  <td className="py-2">
+                  <td className="px-3 py-2">{user.files}</td>
+                  <td className="px-3 py-2">{formatBytes(user.bytes)}</td>
+                  <td className="px-3 py-2">
                     <PasswordCell userId={user.id} username={user.username} onError={setUsersError} />
                   </td>
-                  <td className="py-2">
+                  <td className="px-3 py-2">
                     <DeleteUser
                       user={user}
                       disabled={user.id === session.id}

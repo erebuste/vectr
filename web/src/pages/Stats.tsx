@@ -28,27 +28,27 @@ function StatsBlock({ title, stats }: { title: string; stats: StatsReply }) {
       </CardHeader>
       <CardContent>
         <ScrollArea className="w-full">
-<table className="w-full text-sm">
+<table className="w-full min-w-[20rem] text-sm">
           <thead>
             <tr className="border-b text-left">
-              <th className="py-2 font-medium">Type</th>
-              <th className="py-2 font-medium">Files</th>
-              <th className="py-2 font-medium">Storage</th>
+              <th className="px-3 py-2 font-medium">Type</th>
+              <th className="px-3 py-2 font-medium">Files</th>
+              <th className="px-3 py-2 font-medium">Storage</th>
             </tr>
           </thead>
           <tbody>
             {stats.types.length === 0 ? (
               <tr>
-                <td className="py-2 text-muted-foreground" colSpan={3}>
+                <td className="px-3 py-2 text-muted-foreground" colSpan={3}>
                   No files yet.
                 </td>
               </tr>
             ) : (
               stats.types.map((row) => (
                 <tr key={row.ext} className="border-b">
-                  <td className="py-2">{row.ext === "" ? "(none)" : row.ext}</td>
-                  <td className="py-2">{row.files}</td>
-                  <td className="py-2">{formatBytes(row.bytes)}</td>
+                  <td className="px-3 py-2">{row.ext === "" ? "(none)" : row.ext}</td>
+                  <td className="px-3 py-2">{row.files}</td>
+                  <td className="px-3 py-2">{formatBytes(row.bytes)}</td>
                 </tr>
               ))
             )}

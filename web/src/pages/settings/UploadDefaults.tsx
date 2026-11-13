@@ -153,6 +153,8 @@ export function UploadDefaults() {
     setSavePending(true)
     try {
       await api("PUT", "/api/me/upload-defaults", { app: groupBody(app), manual: groupBody(manual) })
+      // The server now has these preferences even if the domain save below fails.
+      setLoaded(snapshot(savedDomain, app, manual))
       if (domain !== savedDomain) {
         await api("PUT", "/api/me/domain", { origin: domain === "" ? null : domain })
         setSavedDomain(domain)

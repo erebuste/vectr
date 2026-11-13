@@ -17,9 +17,9 @@ export function SectionLayout({
   children: ReactNode
 }) {
   return (
-    <div className="flex flex-col gap-6 md:flex-row md:gap-8">
-      <nav aria-label="Sections" className="md:w-44 md:shrink-0">
-        <ScrollArea className="md:hidden">
+    <div className="flex flex-col gap-6 lg:flex-row lg:gap-8">
+      <nav aria-label="Sections" className="lg:w-44 lg:shrink-0">
+        <ScrollArea className="lg:hidden">
           <ul className="flex w-max gap-1 pb-2">
             {sections.map((s) => (
               <li key={s.slug}>
@@ -29,9 +29,9 @@ export function SectionLayout({
               </li>
             ))}
           </ul>
-          <ScrollBar orientation="horizontal" />
+          <ScrollBar orientation="horizontal" className="opacity-0 transition-opacity data-[hovering]:opacity-100 data-[scrolling]:opacity-100" />
         </ScrollArea>
-        <ul className={cn("hidden flex-col gap-1 md:sticky md:top-20 md:flex")}>
+        <ul className={cn("hidden flex-col gap-1 lg:sticky lg:top-20 lg:flex")}>
           {sections.map((s) => (
             <li key={s.slug}>
               <NavLink to={`${base}/${s.slug}`} className={cn(link, "block")}>
