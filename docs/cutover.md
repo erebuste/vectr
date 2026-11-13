@@ -10,51 +10,84 @@ Each step lists its commands. The README has the details. `<…>` marks a value 
 - [ ] Run a background export, then restore it through Exports → Import.
 - [ ] Zipline import dry run against a copy of the real Zipline. The report should match what you expect.
 
-## 1. Get the code onto the server
+## 1. Get the code and the image onto the server
 
-The repo has no remote. Pick one:
+The stack lives in `/opt/stacks/vectr` (Dockge's layout). The checkout supplies `compose.yml` and the scripts; the
+program itself comes as an image that GitHub builds from `main` (`ghcr.io/erebuste/vectr`).
+
+Read-only deploy key for the repo, as the user who runs Docker:
 
 ```bash
-# a) Add a private remote, then push and clone it
-git remote add origin <git url> && git push -u origin main
-ssh <server> 'git clone <git url> vectr'
+ssh-keygen -t ed25519 -N "" -C "vectr-deploy@$(hostname)" -f ~/.ssh/vectr_deploy
+cat ~/.ssh/vectr_deploy.pub   # GitHub → erebuste/vectr → Settings → Deploy keys → Add (leave write access off)
+cat >> ~/.ssh/config <<'EOF'
+Host github-vectr
+  HostName github.com
+  User git
+  IdentityFile ~/.ssh/vectr_deploy
+  IdentitiesOnly yes
+EOF
+chmod 600 ~/.ssh/config ~/.ssh/vectr_deploy
+ssh -T github-vectr           # accept GitHub's fingerprint; "does not provide shell access" is fine
+```
 
-# b) Or copy the checkout across
-git bundle create vectr.bundle main && scp vectr.bundle <server>:
-ssh <server> 'git clone vectr.bundle vectr'
+Clone into the stack folder:
+
+```bash
+sudo mkdir -p /opt/stacks/vectr && sudo chown "$USER": /opt/stacks/vectr
+git clone git@github-vectr:erebuste/vectr.git /opt/stacks/vectr
+```
+
+Sign in to the image registry once. Create a classic personal access token with only `read:packages`
+(GitHub → Settings → Developer settings → Personal access tokens → Tokens (classic)):
+
+```bash
+echo <token> | docker login ghcr.io -u erebuste --password-stdin
 ```
 
 ## 2. Configure
 
 ```bash
-cd vectr
+cd /opt/stacks/vectr
 cp .env.example .env
 # POSTGRES_PASSWORD: long, letters and digits only    (openssl rand -hex 24)
 # VECTR_ADMIN_USER / VECTR_ADMIN_PASSWORD: your real login
+# VECTR_IMAGE=ghcr.io/erebuste/vectr:latest   # already set in .env.example
 # VECTR_PORT=8201   # so it runs alongside Zipline during the move
 chmod 600 .env
 ```
 
-In `compose.yml`, mount Zipline's uploads read-only under `/import`:
+Keep this server's changes out of `compose.yml`, so `git pull` never conflicts: put them in `compose.override.yml`
+next to it. Compose (and Dockge, which runs Compose) merges it automatically; git ignores it because it isn't in the repo.
+
+Restrict access to Vectr's port. Docker-published ports skip `ufw`, so a firewall rule alone won't keep it private.
+If Nginx Proxy Manager runs on the host network, publish it on loopback only:
 
 ```yaml
+# /opt/stacks/vectr/compose.override.yml
+services:
+  vectr:
+    ports: !override
+      - "127.0.0.1:${VECTR_PORT:-8200}:8200"
     volumes:
-      - ./data:/data
-      - <zipline uploads folder>:/import/zipline:ro
+      - <zipline uploads folder>:/import/zipline:ro   # only for the panel's Admin → Imports; the script mounts it itself
 ```
 
-Restrict access to Vectr's port. Docker-published ports skip `ufw`, so a firewall rule alone won't keep it private. Do one of these:
-- publish it as `"127.0.0.1:${VECTR_PORT:-8200}:8200"` if Nginx Proxy Manager runs on the host network; or
-- put Vectr on Nginx Proxy Manager's Docker network and forward to `vectr:8200`.
+If Nginx Proxy Manager runs in Docker on a bridge network instead, drop `ports` (`ports: !reset []`), join its network
+in the same file, and forward to `vectr:8200`. Check the merged result with `docker compose config`.
 
-Then narrow `VECTR_TRUSTED_PROXIES` to the proxy's address. Otherwise any machine on your LAN can fake `X-Forwarded-For` and dodge the sign-in throttle.
+Then narrow `VECTR_TRUSTED_PROXIES` in `.env` to the proxy's address. Otherwise any machine on your LAN can fake
+`X-Forwarded-For` and dodge the sign-in throttle.
 
 ## 3. Start and check
 
 ```bash
-docker compose up -d --build
+docker compose pull && docker compose up -d
 curl http://localhost:8201/healthz
 ```
+
+From now on, update with Dockge's Update button (or the same two commands). Don't edit the stack in Dockge's editor;
+that rewrites `compose.yml`. Pull `compose.yml` and script changes with `git pull` when the README says so.
 
 To sign in before the proxy is pointed at Vectr: `ssh -L 8201:localhost:8201 <server>`, then open `http://localhost:8201`.
 

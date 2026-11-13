@@ -144,12 +144,21 @@ Run a dry run first, then the real import. Zipline's data is not modified. The s
 
 ## Updating
 
+Every push to `main` is tested on GitHub and, when the tests pass, published as `ghcr.io/erebuste/vectr:latest`
+(plus `sha-<commit>`; a git tag `v1.2.3` also publishes `1.2.3` and `1.2`). With `VECTR_IMAGE` set to that in `.env`:
+
 ```bash
-git pull                              # when building locally
-docker compose up -d --build          # or, with VECTR_IMAGE pointing at a registry: docker compose pull && docker compose up -d
+docker compose pull && docker compose up -d   # or Dockge's Update button
 ```
 
-Database changes apply by themselves at start, forward only. There are no manual steps.
+Building on the server instead (no `VECTR_IMAGE`): `git pull && docker compose up -d --build`. To pin a version, set
+`VECTR_IMAGE` to a `sha-…` or version tag; to roll back, set it to the previous one and run the same two commands.
+
+The repo is private, so the server signs in to the registry once with a classic personal access token that has only the
+`read:packages` scope: `echo <token> | docker login ghcr.io -u erebuste --password-stdin`.
+
+Database changes apply by themselves at start, forward only, so a rollback across a database change needs the backup
+from before the update (`bash scripts/export.sh`). There are no other manual steps.
 
 ## Moving hosts
 
