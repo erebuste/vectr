@@ -238,3 +238,14 @@ func TestImageProbeDoesNotDecodeHugeImages(t *testing.T) {
 	}
 	checkEmpty(t, dir)
 }
+
+// Under the production memory limit the nested grid decodes (113 megapixels fit), but its real
+// size is then read from heif-dec's output and refused before anything is kept.
+func TestImageRefusesNestedGridOverLimit(t *testing.T) {
+	dir := t.TempDir()
+	_, err := convert.Image(context.Background(), "testdata/nested-grid.avif", dir, "png")
+	if err == nil || !strings.Contains(err.Error(), "12288×9216") {
+		t.Fatalf("err %v, want the decoded size refused", err)
+	}
+	checkEmpty(t, dir)
+}

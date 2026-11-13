@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"image/png"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -17,11 +18,10 @@ import (
 	"github.com/tagged/vectr/internal/procutil"
 )
 
-const maxPixels = 100_000_000 // larger images are stored unconverted
-
 var (
-	slots      = make(chan struct{}, 2) // conversions running at once
-	pixelLimit = strconv.Itoa(maxPixels)
+	maxPixels int64 = 100_000_000 // larger images are stored unconverted (a var for tests)
+	memLimit  int64 = 2 << 30
+	slots           = make(chan struct{}, 2) // conversions running at once
 )
 
 type dims struct {
@@ -81,7 +81,7 @@ func Image(ctx context.Context, src, dstDir, target string) (string, error) {
 	case "jpg":
 		quality = []string{"-q:v", "2"}
 	case "webp":
-		quality = []string{"-quality", "90"}
+		quality = []string{"-c:v", "libwebp", "-quality", "90"} // the still encoder: libwebp_anim needs over 2 GiB (memLimit) near 100 MP
 	default:
 		return "", fmt.Errorf("unsupported conversion target %q", target)
 	}
@@ -101,8 +101,8 @@ func Image(ctx context.Context, src, dstDir, target string) (string, error) {
 	// ffprobe decodes a frame for some formats (PNG among them) to learn the size: -max_pixels
 	// makes its decoder refuse anything over the limit before allocating the frame.
 	probed, err := run(ctx, "ffprobe", "-hide_banner", "-loglevel", "error", "-protocol_whitelist", "file",
-		"-threads", "1", "-max_pixels", pixelLimit, "-show_entries",
-		"stream=width,height:stream_group=type:stream_group_components", "-of", "json", "-i", src)
+		"-threads", "1", "-max_pixels", strconv.FormatInt(maxPixels, 10), "-show_entries",
+		"stream=width,height,coded_width,coded_height:stream_group=type:stream_group_components", "-of", "json", "-i", src)
 	if err != nil {
 		return "", err
 	}
@@ -128,6 +128,10 @@ func Image(ctx context.Context, src, dstDir, target string) (string, error) {
 		if _, err = run(ctx, "heif-dec", src, decoded); err == nil {
 			if info, serr := os.Lstat(decoded); serr != nil || !info.Mode().IsRegular() {
 				err = errors.New("heif-dec wrote no single image: files with several images are not supported")
+			} else {
+				// ffprobe does not see every structure heif-dec decodes (a grid of grids shows only
+				// its inner grid), so the decoded size is checked too. memLimit bounded the decode.
+				err = checkPNGSize(decoded)
 			}
 		}
 		src = decoded
@@ -138,7 +142,7 @@ func Image(ctx context.Context, src, dstDir, target string) (string, error) {
 	}
 	if err == nil && src != out {
 		args := append([]string{"-nostdin", "-hide_banner", "-loglevel", "error", "-y", "-protocol_whitelist", "file",
-			"-threads", "1", "-max_pixels", pixelLimit, "-i", src, "-frames:v", "1", "-update", "1", "-threads", "1"}, quality...)
+			"-threads", "1", "-max_pixels", strconv.FormatInt(maxPixels, 10), "-i", src, "-frames:v", "1", "-update", "1", "-threads", "1"}, quality...)
 		_, err = run(ctx, "ffmpeg", append(args, out)...)
 	}
 	if err == nil {
@@ -151,6 +155,23 @@ func Image(ctx context.Context, src, dstDir, target string) (string, error) {
 		return "", err
 	}
 	return out, nil
+}
+
+// checkPNGSize refuses a PNG over maxPixels, reading only its header.
+func checkPNGSize(path string) error {
+	f, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	c, err := png.DecodeConfig(f)
+	if err != nil {
+		return fmt.Errorf("heif-dec output: %w", err)
+	}
+	if w, h := int64(c.Width), int64(c.Height); w*h > maxPixels {
+		return fmt.Errorf("image is %d×%d, over the %d megapixels conversion limit", w, h, maxPixels/1_000_000)
+	}
+	return nil
 }
 
 // tempFile is a new empty file in dir named .convert-*.<ext>.
@@ -166,8 +187,19 @@ func tempFile(dir, ext string) (string, error) {
 	return f.Name(), nil
 }
 
+// run starts name under an address-space limit of memLimit (sh's ulimit -v, then exec, so the
+// limited process is the one CommandContext kills). Probing and decoding untrusted images can
+// allocate before any size check sees them; past the limit they fail instead, and the upload
+// is stored unconverted.
+// ponytail: one fixed 2 GiB cap per process (two slots: 4 GiB worst case); make it configurable
+// if a host needs larger or smaller.
 func run(ctx context.Context, name string, args ...string) (string, error) {
-	cmd := exec.CommandContext(ctx, name, args...)
+	path, err := exec.LookPath(name)
+	if err != nil {
+		return "", fmt.Errorf("%s: %w", name, err)
+	}
+	cmd := exec.CommandContext(ctx, "/bin/sh", append([]string{"-c", `ulimit -v "$0" && exec "$@"`,
+		strconv.FormatInt(memLimit/1024, 10), path}, args...)...)
 	cmd.WaitDelay = time.Second
 	var stdout, stderr procutil.BoundedOutput
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
