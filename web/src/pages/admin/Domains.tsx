@@ -1,12 +1,13 @@
 import { useCallback, useEffect, useState, type FormEvent } from "react"
 import { Alert, AlertDescription } from "@/components/ui/alert"
 import { Button } from "@/components/ui/button"
-import { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle } from "@/components/ui/card"
+import { SettingGroup } from "@/components/SettingRows"
 import { Field, FieldDescription, FieldError, FieldGroup, FieldLabel } from "@/components/ui/field"
 import { Input } from "@/components/ui/input"
 import { Skeleton } from "@/components/ui/skeleton"
 import { api } from "@/lib/api"
 import { errorText } from "@/lib/settings"
+import { ScrollArea, ScrollBar } from "@/components/ui/scroll-area"
 
 type Domain = {
   origin: string
@@ -86,15 +87,9 @@ export function Domains() {
   if (!ready) return <Skeleton className="h-48 w-full" />
 
   return (
-    <Card>
-      <CardHeader>
-        <CardTitle>Domains</CardTitle>
-        <CardDescription>
-          New links use the primary domain unless a user picks another. A file stays available on every domain that reaches this server. The primary domain cannot be removed.
-        </CardDescription>
-      </CardHeader>
+    <SettingGroup title="Domains" description="New links use the primary domain unless a user picks another. A file stays available on every domain that reaches this server. The primary domain cannot be removed.">
       <form onSubmit={addDomain} className="contents" autoComplete="off">
-        <CardContent className="flex flex-col gap-4">
+        <div className="p-4 flex flex-col gap-4">
           <FieldGroup>
             <Field data-invalid={originError !== "" || undefined}>
               <FieldLabel htmlFor="domain-origin">Domain</FieldLabel>
@@ -116,7 +111,7 @@ export function Domains() {
               <AlertDescription>{listError}</AlertDescription>
             </Alert>
           ) : null}
-          <div className="overflow-x-auto">
+          <ScrollArea className="w-full">
             <table className="w-full text-sm">
               <thead>
                 <tr className="border-b text-left">
@@ -155,14 +150,15 @@ export function Domains() {
               </tbody>
             </table>
             {domains.length === 0 && listError === "" ? <p>No domains.</p> : null}
-          </div>
-        </CardContent>
-        <CardFooter>
+  <ScrollBar orientation="horizontal" />
+          </ScrollArea>
+        </div>
+        <div className="flex items-center gap-2 border-t px-4 py-3">
           <Button type="submit" disabled={pending !== ""}>
             Add domain
           </Button>
-        </CardFooter>
+        </div>
       </form>
-    </Card>
+    </SettingGroup>
   )
 }

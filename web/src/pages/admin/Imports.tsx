@@ -12,9 +12,10 @@ import {
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog"
 import { Button } from "@/components/ui/button"
-import { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle } from "@/components/ui/card"
+import { SettingGroup } from "@/components/SettingRows"
 import { Field, FieldDescription, FieldError, FieldGroup, FieldLabel } from "@/components/ui/field"
 import { Input } from "@/components/ui/input"
+import { ScrollArea } from "@/components/ui/scroll-area"
 import { Skeleton } from "@/components/ui/skeleton"
 import { api } from "@/lib/api"
 import { errorText, isRunning, jobListPhase, usePolledList, type AdminJob } from "@/lib/settings"
@@ -135,25 +136,29 @@ function ImportJob({ job }: { job: AdminJob }) {
           {report.skipped.length > 0 ? (
             <div>
               <p>Skipped</p>
-              <ul className="max-h-40 overflow-auto break-all">
+              <ScrollArea className="*:data-[slot=scroll-area-viewport]:max-h-40">
+                <ul className="break-all">
                 {report.skipped.map((item, index) => (
                   <li key={`${item.name}-${index}`}>
                     {item.name} — {item.reason}
                   </li>
                 ))}
               </ul>
+              </ScrollArea>
             </div>
           ) : null}
           {report.notes.length > 0 ? (
             <div>
               <p>Notes</p>
-              <ul className="max-h-40 overflow-auto break-all">
+              <ScrollArea className="*:data-[slot=scroll-area-viewport]:max-h-40">
+                <ul className="break-all">
                 {report.notes.map((item, index) => (
                   <li key={`${item.name}-${index}`}>
                     {item.name} — {item.text}
                   </li>
                 ))}
               </ul>
+              </ScrollArea>
             </div>
           ) : null}
         </div>
@@ -234,19 +239,21 @@ export function Imports() {
 
   return (
     <div className="flex flex-col gap-6">
-      <Card>
-        <CardHeader>
-          <CardTitle>Import from Zipline</CardTitle>
-          <CardDescription>
-            Run a dry run first. The real import uses the same report and leaves Zipline unchanged. To restore a Vectr export, use{" "}
+      <SettingGroup
+        title="Import from Zipline"
+        description={
+          <>
+            Run a dry run first. The real import uses the same report and leaves Zipline unchanged. To restore a Vectr
+            export, use{" "}
             <Link to="/exports" className="underline underline-offset-4 hover:text-foreground">
               Exports → Import
             </Link>
             .
-          </CardDescription>
-        </CardHeader>
+          </>
+        }
+      >
         <form onSubmit={onDryRun} className="contents" autoComplete="off">
-          <CardContent>
+          <div className="p-4">
             <FieldGroup>
               <Field data-invalid={databaseError !== "" || undefined}>
                 <FieldLabel htmlFor="zipline-database">Database address</FieldLabel>
@@ -289,8 +296,8 @@ export function Imports() {
                 <FieldError>{userError}</FieldError>
               </Field>
             </FieldGroup>
-          </CardContent>
-          <CardFooter className="flex flex-col items-start gap-3">
+          </div>
+          <div className="flex flex-col items-start gap-3 border-t px-4 py-3">
             {formError !== "" ? (
               <Alert variant="destructive">
                 <AlertDescription>{formError}</AlertDescription>
@@ -304,15 +311,11 @@ export function Imports() {
                 Import
               </Button>
             </div>
-          </CardFooter>
+          </div>
         </form>
-      </Card>
-      <Card>
-        <CardHeader>
-          <CardTitle>Imports</CardTitle>
-          <CardDescription>Zipline and Vectr imports. Running jobs refresh every 2 seconds.</CardDescription>
-        </CardHeader>
-        <CardContent>
+      </SettingGroup>
+      <SettingGroup title="Imports" description="Zipline and Vectr imports. Running jobs refresh every 2 seconds.">
+        <div className="p-4">
           {listError !== "" ? (
             <Alert variant="destructive" className="mb-4">
               <AlertDescription>{listError}</AlertDescription>
@@ -327,8 +330,8 @@ export function Imports() {
               ))}
             </ul>
           ) : null}
-        </CardContent>
-      </Card>
+        </div>
+      </SettingGroup>
       <AlertDialog open={confirmReal} onOpenChange={setConfirmReal}>
         <AlertDialogContent>
           <AlertDialogHeader>

@@ -19,6 +19,7 @@ import { formatBytes } from "@/lib/format"
 import { errorText, jobListPhase, usePolledList, type AdminJob } from "@/lib/settings"
 import { configureUpload, uploadImport } from "@/lib/upload"
 import { Page } from "@/components/Page"
+import { ScrollArea } from "@/components/ui/scroll-area"
 
 type ImportReport = {
   imported: number
@@ -128,13 +129,15 @@ function ImportRow({ job }: { job: AdminJob }) {
           {report.skipped.length > 0 ? (
             <div>
               <p>Skipped</p>
-              <ul className="max-h-40 overflow-auto break-all">
+              <ScrollArea className="*:data-[slot=scroll-area-viewport]:max-h-40">
+                <ul className="break-all">
                 {report.skipped.map((item, index) => (
                   <li key={`${item.name}-${index}`}>
                     {item.name} — {item.reason}
                   </li>
                 ))}
               </ul>
+              </ScrollArea>
             </div>
           ) : null}
         </div>

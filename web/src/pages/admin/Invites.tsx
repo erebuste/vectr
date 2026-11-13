@@ -1,11 +1,12 @@
 import { useEffect, useState, type FormEvent } from "react"
 import { Button } from "@/components/ui/button"
-import { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle } from "@/components/ui/card"
+import { SettingGroup } from "@/components/SettingRows"
 import { Field, FieldError, FieldGroup, FieldLabel } from "@/components/ui/field"
 import { Input } from "@/components/ui/input"
 import { Skeleton } from "@/components/ui/skeleton"
 import { api } from "@/lib/api"
 import { errorText } from "@/lib/settings"
+import { ScrollArea, ScrollBar } from "@/components/ui/scroll-area"
 
 type Invite = {
   code: string
@@ -92,13 +93,9 @@ export function Invites() {
   if (!ready) return <Skeleton className="h-80 w-full" />
 
   return (
-      <Card>
-        <CardHeader>
-          <CardTitle>Invites</CardTitle>
-          <CardDescription>Create a link. Leave the hours empty for an invite that does not expire.</CardDescription>
-        </CardHeader>
+      <SettingGroup title="Invites" description="Create a link. Leave the hours empty for an invite that does not expire.">
         <form onSubmit={createInvite} className="contents">
-          <CardContent className="flex flex-col gap-4">
+          <div className="p-4 flex flex-col gap-4">
             <FieldGroup>
             <Field data-invalid={inviteError !== "" || undefined}>
               <FieldLabel htmlFor="invite-hours">Expiry in hours</FieldLabel>
@@ -112,7 +109,7 @@ export function Invites() {
               <FieldError>{inviteError}</FieldError>
             </Field>
             </FieldGroup>
-            <div className="overflow-x-auto">
+            <ScrollArea className="w-full">
               <table className="w-full text-sm">
                 <thead>
                   <tr className="border-b text-left">
@@ -142,14 +139,15 @@ export function Invites() {
                   ))}
                 </tbody>
               </table>
-            </div>
-          </CardContent>
-          <CardFooter>
+  <ScrollBar orientation="horizontal" />
+            </ScrollArea>
+          </div>
+          <div className="flex items-center gap-2 border-t px-4 py-3">
             <Button type="submit" disabled={invitePending}>
               Create invite
             </Button>
-          </CardFooter>
+          </div>
         </form>
-      </Card>
+      </SettingGroup>
   )
 }

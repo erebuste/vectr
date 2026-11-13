@@ -1,9 +1,8 @@
 import { useState, type FormEvent } from "react"
 import { Alert, AlertDescription } from "@/components/ui/alert"
 import { Button } from "@/components/ui/button"
-import { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle } from "@/components/ui/card"
-import { Field, FieldGroup, FieldLabel } from "@/components/ui/field"
 import { Input } from "@/components/ui/input"
+import { SettingGroup, SettingRow } from "@/components/SettingRows"
 import { api } from "@/lib/api"
 import { errorText } from "@/lib/settings"
 
@@ -32,51 +31,47 @@ export function Password() {
   }
 
   return (
-      <Card>
-        <CardHeader>
-          <CardTitle>Password</CardTitle>
-          <CardDescription>Change the password for this account.</CardDescription>
-        </CardHeader>
-        <form onSubmit={onPassword} className="contents">
-          <CardContent>
-            <FieldGroup>
-              <Field data-invalid={passwordError !== "" || undefined}>
-                <FieldLabel htmlFor="current-password">Current password</FieldLabel>
-                <Input
-                  id="current-password"
-                  type="password"
-                  autoComplete="current-password"
-                  value={current}
-                  required
-                  onChange={(event) => setCurrent(event.target.value)}
-                />
-              </Field>
-              <Field data-invalid={passwordError !== "" || undefined}>
-                <FieldLabel htmlFor="new-password">New password</FieldLabel>
-                <Input
-                  id="new-password"
-                  type="password"
-                  autoComplete="new-password"
-                  value={next}
-                  required
-                  minLength={8}
-                  onChange={(event) => setNext(event.target.value)}
-                />
-              </Field>
-            </FieldGroup>
-          </CardContent>
-          <CardFooter className="flex flex-col items-start gap-3">
-            {passwordError !== "" ? (
-              <Alert variant="destructive">
-                <AlertDescription>{passwordError}</AlertDescription>
-              </Alert>
-            ) : null}
-            <Button type="submit" disabled={passwordPending}>
-              Change password
-            </Button>
-            {passwordNote !== "" ? <p>{passwordNote}</p> : null}
-          </CardFooter>
-        </form>
-      </Card>
+    <form onSubmit={onPassword} className="flex flex-col gap-4">
+      <SettingGroup title="Password" description="Change the password for this account.">
+        <SettingRow label="Current password" htmlFor="current-password">
+          <Input
+            id="current-password"
+            type="password"
+            autoComplete="current-password"
+            value={current}
+            required
+            aria-invalid={passwordError !== "" || undefined}
+            onChange={(event) => setCurrent(event.target.value)}
+          />
+        </SettingRow>
+        <SettingRow label="New password" htmlFor="new-password">
+          <Input
+            id="new-password"
+            type="password"
+            autoComplete="new-password"
+            value={next}
+            required
+            minLength={8}
+            aria-invalid={passwordError !== "" || undefined}
+            onChange={(event) => setNext(event.target.value)}
+          />
+        </SettingRow>
+      </SettingGroup>
+      {passwordError !== "" ? (
+        <Alert variant="destructive">
+          <AlertDescription>{passwordError}</AlertDescription>
+        </Alert>
+      ) : null}
+      <div className="flex items-center gap-3">
+        <Button type="submit" disabled={passwordPending}>
+          Change password
+        </Button>
+        {passwordNote !== "" ? (
+          <p role="status" className="text-sm text-muted-foreground">
+            {passwordNote}
+          </p>
+        ) : null}
+      </div>
+    </form>
   )
 }

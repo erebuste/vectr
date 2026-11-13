@@ -2,6 +2,7 @@ import { useEffect, useState } from "react"
 import { useOutletContext } from "react-router"
 import { Alert, AlertDescription } from "@/components/ui/alert"
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
+import { ScrollArea, ScrollBar } from "@/components/ui/scroll-area"
 import { Skeleton } from "@/components/ui/skeleton"
 import { ApiError, api, type Session } from "@/lib/api"
 import { formatBytes } from "@/lib/format"
@@ -25,8 +26,9 @@ function StatsBlock({ title, stats }: { title: string; stats: StatsReply }) {
           {stats.files} files, {formatBytes(stats.bytes)} stored
         </CardDescription>
       </CardHeader>
-      <CardContent className="overflow-x-auto">
-        <table className="w-full text-sm">
+      <CardContent>
+        <ScrollArea className="w-full">
+<table className="w-full text-sm">
           <thead>
             <tr className="border-b text-left">
               <th className="py-2 font-medium">Type</th>
@@ -52,6 +54,8 @@ function StatsBlock({ title, stats }: { title: string; stats: StatsReply }) {
             )}
           </tbody>
         </table>
+<ScrollBar orientation="horizontal" />
+</ScrollArea>
       </CardContent>
     </Card>
   )

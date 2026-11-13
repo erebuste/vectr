@@ -1,10 +1,10 @@
 import { useEffect, useState, type FormEvent } from "react"
 import { useOutletContext } from "react-router"
 import { Alert, AlertDescription } from "@/components/ui/alert"
-import { Button } from "@/components/ui/button"
-import { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle } from "@/components/ui/card"
-import { Field, FieldDescription, FieldGroup, FieldLabel } from "@/components/ui/field"
 import { Skeleton } from "@/components/ui/skeleton"
+import { SaveBar, useLeaveGuard } from "@/components/SaveBar"
+import { SettingGroup, SettingRow } from "@/components/SettingRows"
+import { sameValues } from "@/lib/dirty"
 import { ChoiceSelect } from "@/components/ChoiceSelect"
 import { api, type Session } from "@/lib/api"
 import { convertChoices, keepNameChoices, nameFormatChoices, withDefault } from "@/lib/choices"
@@ -45,7 +45,7 @@ const FORMAT_CHOICES = withDefault("Server default", nameFormatChoices)
 const CONVERT_CHOICES = withDefault("Server default", convertChoices)
 const KEEP_CHOICES = withDefault("Server default", keepNameChoices)
 
-function GroupFields({
+function GroupRows({
   prefix,
   group,
   onChange,
@@ -56,36 +56,50 @@ function GroupFields({
 }) {
   return (
     <>
-      <Field>
-        <FieldLabel htmlFor={`${prefix}-name-format`}>Name format</FieldLabel>
+      <SettingRow label="Name format" htmlFor={`${prefix}-name-format`}>
         <ChoiceSelect
           id={`${prefix}-name-format`}
           value={group.nameFormat}
           onValueChange={(value) => onChange({ ...group, nameFormat: value })}
           choices={FORMAT_CHOICES}
         />
-      </Field>
-      <Field>
-        <FieldLabel htmlFor={`${prefix}-convert`}>Convert</FieldLabel>
+      </SettingRow>
+      <SettingRow label="Convert" htmlFor={`${prefix}-convert`}>
         <ChoiceSelect
           id={`${prefix}-convert`}
           value={group.convert}
           onValueChange={(value) => onChange({ ...group, convert: value })}
           choices={CONVERT_CHOICES}
         />
-      </Field>
-      <Field>
-        <FieldLabel htmlFor={`${prefix}-keep-name`}>Keep original name</FieldLabel>
+      </SettingRow>
+      <SettingRow
+        label="Keep original name"
+        description="On, a download uses the name the file was uploaded with."
+        htmlFor={`${prefix}-keep-name`}
+      >
         <ChoiceSelect
           id={`${prefix}-keep-name`}
           value={group.keepName}
           onValueChange={(value) => onChange({ ...group, keepName: value })}
           choices={KEEP_CHOICES}
         />
-        <FieldDescription>On, a download uses the name the file was uploaded with.</FieldDescription>
-      </Field>
+      </SettingRow>
     </>
   )
+}
+
+type Snapshot = Record<string, string>
+
+function snapshot(domain: string, app: Group, manual: Group): Snapshot {
+  return {
+    domain,
+    appNameFormat: app.nameFormat,
+    appConvert: app.convert,
+    appKeepName: app.keepName,
+    manualNameFormat: manual.nameFormat,
+    manualConvert: manual.convert,
+    manualKeepName: manual.keepName,
+  }
 }
 
 export function UploadDefaults() {
@@ -99,14 +113,21 @@ export function UploadDefaults() {
   const [saveError, setSaveError] = useState("")
   const [saveNote, setSaveNote] = useState("")
   const [savePending, setSavePending] = useState(false)
+  const [loaded, setLoaded] = useState<Snapshot | null>(null)
+
+  const dirty = !sameValues(loaded, snapshot(domain, app, manual))
+  const leaveGuard = useLeaveGuard(dirty)
 
   useEffect(() => {
     let gone = false
     api<{ app?: DefaultsWire; manual?: DefaultsWire }>("GET", "/api/me/upload-defaults")
       .then((prefs) => {
         if (gone) return
-        setApp(groupFrom(prefs.app))
-        setManual(groupFrom(prefs.manual))
+        const nextApp = groupFrom(prefs.app)
+        const nextManual = groupFrom(prefs.manual)
+        setApp(nextApp)
+        setManual(nextManual)
+        setLoaded(snapshot(session.domain, nextApp, nextManual))
       })
       .catch((err: unknown) => {
         if (!gone) setDefaultsError(errorText(err))
@@ -130,6 +151,7 @@ export function UploadDefaults() {
         await api("PUT", "/api/me/domain", { origin: domain === "" ? null : domain })
         setSavedDomain(domain)
       }
+      setLoaded(snapshot(domain, app, manual))
       setSaveNote("Saved.")
     } catch (err) {
       setSaveError(errorText(err))
@@ -138,66 +160,64 @@ export function UploadDefaults() {
     }
   }
 
+  function reset() {
+    if (loaded === null) return
+    setDomain(loaded.domain)
+    setApp({ nameFormat: loaded.appNameFormat, convert: loaded.appConvert, keepName: loaded.appKeepName })
+    setManual({ nameFormat: loaded.manualNameFormat, convert: loaded.manualConvert, keepName: loaded.manualKeepName })
+    setSaveError("")
+    setSaveNote("")
+  }
+
   const origins = session.domains.map((item) => item.origin)
   if (session.domain !== "" && !origins.includes(session.domain)) origins.unshift(session.domain)
 
+  if (!defaultsReady) return <Skeleton className="h-64 w-full" />
+
   return (
-      <Card>
-        <CardHeader>
-          <CardTitle>Upload defaults</CardTitle>
-          <CardDescription>
-            App uploads are ShareX and other token uploads. Manual uploads are the Upload page. Server default uses the
-            admin's file settings. The domain is one choice for the whole account.
-          </CardDescription>
-        </CardHeader>
-        {!defaultsReady ? (
-          <CardContent>
-            <Skeleton className="h-64 w-full" />
-          </CardContent>
-        ) : (
-          <form onSubmit={onDefaults} className="contents">
-            <CardContent>
-              <FieldGroup>
-                {defaultsError !== "" ? (
-                  <Alert variant="destructive">
-                    <AlertDescription>{defaultsError}</AlertDescription>
-                  </Alert>
-                ) : null}
-                <Field>
-                  <FieldLabel htmlFor="default-domain">Default domain</FieldLabel>
-                  <ChoiceSelect
-                    id="default-domain"
-                    value={domain}
-                    onValueChange={setDomain}
-                    choices={[
-                      { value: "", label: "Server default" },
-                      ...origins.map((origin) => ({ value: origin, label: origin })),
-                    ]}
-                  />
-                  <FieldDescription>
-                    Links use this domain. It is saved only when you change this list. Server default follows the primary
-                    domain. App uploads and manual uploads share it.
-                  </FieldDescription>
-                </Field>
-                <p className="font-medium">App uploads</p>
-                <GroupFields prefix="app" group={app} onChange={setApp} />
-                <p className="font-medium">Manual uploads</p>
-                <GroupFields prefix="manual" group={manual} onChange={setManual} />
-              </FieldGroup>
-            </CardContent>
-            <CardFooter className="flex flex-col items-start gap-3">
-              {saveError !== "" ? (
-                <Alert variant="destructive">
-                  <AlertDescription>{saveError}</AlertDescription>
-                </Alert>
-              ) : null}
-              <Button type="submit" disabled={savePending || defaultsError !== ""}>
-                Save defaults
-              </Button>
-              {saveNote !== "" ? <p>{saveNote}</p> : null}
-            </CardFooter>
-          </form>
-        )}
-      </Card>
+    <div className="flex flex-col gap-6">
+      {defaultsError !== "" ? (
+        <Alert variant="destructive">
+          <AlertDescription>{defaultsError}</AlertDescription>
+        </Alert>
+      ) : null}
+      <form id="settings-upload-defaults" onSubmit={onDefaults} className="flex flex-col gap-6">
+        <SettingGroup
+          title="Links"
+          description="The domain is one choice for the whole account. App uploads are ShareX and other token uploads. Manual uploads are the Upload page. Server default uses the admin's file settings."
+        >
+          <SettingRow
+            label="Default domain"
+            description="Links use this domain. It is saved only when you change this list. Server default follows the primary domain. App uploads and manual uploads share it."
+            htmlFor="default-domain"
+          >
+            <ChoiceSelect
+              id="default-domain"
+              value={domain}
+              onValueChange={setDomain}
+              choices={[
+                { value: "", label: "Server default" },
+                ...origins.map((origin) => ({ value: origin, label: origin })),
+              ]}
+            />
+          </SettingRow>
+        </SettingGroup>
+        <SettingGroup title="App uploads" description="ShareX and other token uploads.">
+          <GroupRows prefix="app" group={app} onChange={setApp} />
+        </SettingGroup>
+        <SettingGroup title="Manual uploads" description="Files sent from the Upload page.">
+          <GroupRows prefix="manual" group={manual} onChange={setManual} />
+        </SettingGroup>
+      </form>
+      <SaveBar
+        dirty={dirty && defaultsError === ""}
+        pending={savePending}
+        error={saveError}
+        note={saveNote}
+        form="settings-upload-defaults"
+        onReset={reset}
+      />
+      {leaveGuard}
+    </div>
   )
 }

@@ -11,8 +11,10 @@ import {
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog"
 import { Button } from "@/components/ui/button"
-import { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle } from "@/components/ui/card"
-import { Field, FieldDescription, FieldError, FieldLabel } from "@/components/ui/field"
+import { SettingGroup } from "@/components/SettingRows"
+import { FieldError } from "@/components/ui/field"
+import { ScrollArea } from "@/components/ui/scroll-area"
+import { Switch } from "@/components/ui/switch"
 import { Skeleton } from "@/components/ui/skeleton"
 import { api } from "@/lib/api"
 import {
@@ -79,11 +81,13 @@ function JobResult({ job }: { job: AdminJob }) {
           <p>Count: {result.count}</p>
           {result.note ? <p>{result.note}</p> : null}
           {result.items.length > 0 ? (
-            <ul className="max-h-40 overflow-auto font-mono text-sm break-all">
+            <ScrollArea className="*:data-[slot=scroll-area-viewport]:max-h-40">
+              <ul className="font-mono text-sm break-all">
               {result.items.map((item, index) => (
                 <li key={`${item}-${index}`}>{item}</li>
               ))}
             </ul>
+            </ScrollArea>
           ) : null}
         </div>
       ) : null}
@@ -153,60 +157,40 @@ export function ServerActions() {
           <AlertDescription>{listError}</AlertDescription>
         </Alert>
       ) : null}
-      <Card>
-        <CardHeader>
-          <CardTitle>Clear zero-byte files</CardTitle>
-          <CardDescription>Deletes files recorded as 0 bytes, and their rows, after you confirm.</CardDescription>
-        </CardHeader>
-        <CardContent className="flex flex-col gap-3">
+      <SettingGroup title="Clear zero-byte files" description="Deletes files recorded as 0 bytes, and their rows, after you confirm.">
+        <div className="p-4 flex flex-col gap-3">
           <p>{zeroCount === null ? "Counting zero-byte files." : `${zeroCount} zero-byte files.`}</p>
           <FieldError>{zeroError}</FieldError>
           <FieldError>{errorFor("clear-zero")}</FieldError>
-        </CardContent>
-        <CardFooter>
+        </div>
+        <div className="flex items-center gap-2 border-t px-4 py-3">
           <Button type="button" disabled={pending !== "" || zeroCount === null || zeroError !== ""} onClick={() => setConfirmZero(true)}>
             Clear zero-byte files
           </Button>
-        </CardFooter>
-      </Card>
-      <Card>
-        <CardHeader>
-          <CardTitle>Clear temp files</CardTitle>
-          <CardDescription>
-            Deletes leftovers in the temp folder older than one hour. An upload in progress or an export that is still building is kept.
-          </CardDescription>
-        </CardHeader>
-        <CardContent>
+        </div>
+      </SettingGroup>
+      <SettingGroup title="Clear temp files" description="Deletes leftovers in the temp folder older than one hour. An upload in progress or an export that is still building is kept.">
+        <div className="p-4">
           <FieldError>{errorFor("clear-temp")}</FieldError>
-        </CardContent>
-        <CardFooter>
+        </div>
+        <div className="flex items-center gap-2 border-t px-4 py-3">
           <Button type="button" disabled={pending !== ""} onClick={() => void run("clear-temp", {})}>
             Clear temp files
           </Button>
-        </CardFooter>
-      </Card>
-      <Card>
-        <CardHeader>
-          <CardTitle>Re-check file sizes</CardTitle>
-          <CardDescription>Re-reads every file's size from disk and corrects the records. Missing files are listed.</CardDescription>
-        </CardHeader>
-        <CardContent className="flex flex-col gap-3">
-          <Field>
-            <FieldLabel htmlFor="delete-missing">
-              <input
-                id="delete-missing"
-                type="checkbox"
-                className="size-4 accent-foreground"
-                checked={deleteMissing}
-                onChange={(event) => setDeleteMissing(event.target.checked)}
-              />
-              Delete missing files
-            </FieldLabel>
-            <FieldDescription>When this is ticked, records for files missing from disk are deleted too.</FieldDescription>
-          </Field>
+        </div>
+      </SettingGroup>
+      <SettingGroup title="Re-check file sizes" description="Re-reads every file's size from disk and corrects the records. Missing files are listed.">
+        <div className="p-4 flex flex-col gap-3">
+          <div className="flex items-start justify-between gap-4">
+            <div className="flex flex-col gap-1">
+              <label htmlFor="delete-missing" className="text-sm font-medium">Delete missing files</label>
+              <p className="text-sm text-muted-foreground">When this is ticked, records for files missing from disk are deleted too.</p>
+            </div>
+            <Switch id="delete-missing" checked={deleteMissing} onCheckedChange={setDeleteMissing} />
+          </div>
           <FieldError>{errorFor("requery-size")}</FieldError>
-        </CardContent>
-        <CardFooter>
+        </div>
+        <div className="flex items-center gap-2 border-t px-4 py-3">
           <Button
             type="button"
             disabled={pending !== ""}
@@ -217,41 +201,27 @@ export function ServerActions() {
           >
             Re-check file sizes
           </Button>
-        </CardFooter>
-      </Card>
-      <Card>
-        <CardHeader>
-          <CardTitle>Generate thumbnails</CardTitle>
-          <CardDescription>Queues thumbnail work in the background.</CardDescription>
-        </CardHeader>
-        <CardContent className="flex flex-col gap-3">
-          <Field>
-            <FieldLabel htmlFor="redo-all">
-              <input
-                id="redo-all"
-                type="checkbox"
-                className="size-4 accent-foreground"
-                checked={redoAll}
-                onChange={(event) => setRedoAll(event.target.checked)}
-              />
-              Redo all thumbnails
-            </FieldLabel>
-            <FieldDescription>Leave this off to queue only missing or failed thumbnails.</FieldDescription>
-          </Field>
+        </div>
+      </SettingGroup>
+      <SettingGroup title="Generate thumbnails" description="Queues thumbnail work in the background.">
+        <div className="p-4 flex flex-col gap-3">
+          <div className="flex items-start justify-between gap-4">
+            <div className="flex flex-col gap-1">
+              <label htmlFor="redo-all" className="text-sm font-medium">Redo all thumbnails</label>
+              <p className="text-sm text-muted-foreground">Leave this off to queue only missing or failed thumbnails.</p>
+            </div>
+            <Switch id="redo-all" checked={redoAll} onCheckedChange={setRedoAll} />
+          </div>
           <FieldError>{errorFor("thumbnails")}</FieldError>
-        </CardContent>
-        <CardFooter>
+        </div>
+        <div className="flex items-center gap-2 border-t px-4 py-3">
           <Button type="button" disabled={pending !== ""} onClick={() => void run("thumbnails", { all: redoAll })}>
             Generate thumbnails
           </Button>
-        </CardFooter>
-      </Card>
-      <Card>
-        <CardHeader>
-          <CardTitle>Recent actions</CardTitle>
-          <CardDescription>Running jobs refresh every 2 seconds.</CardDescription>
-        </CardHeader>
-        <CardContent>
+        </div>
+      </SettingGroup>
+      <SettingGroup title="Recent actions" description="Running jobs refresh every 2 seconds.">
+        <div className="p-4">
           {jobListPhase(loaded, items.length) === "empty" ? (
             <p>No server actions yet.</p>
           ) : jobListPhase(loaded, items.length) === "rows" ? (
@@ -261,8 +231,8 @@ export function ServerActions() {
               ))}
             </ul>
           ) : null}
-        </CardContent>
-      </Card>
+        </div>
+      </SettingGroup>
       <AlertDialog open={confirmZero} onOpenChange={setConfirmZero}>
         <AlertDialogContent>
           <AlertDialogHeader>

@@ -11,8 +11,9 @@ import {
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog"
 import { Button } from "@/components/ui/button"
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
+import { SettingGroup } from "@/components/SettingRows"
 import { Input } from "@/components/ui/input"
+import { ScrollArea, ScrollBar } from "@/components/ui/scroll-area"
 import { Skeleton } from "@/components/ui/skeleton"
 import { ChoiceSelect } from "@/components/ChoiceSelect"
 import { api, type Session } from "@/lib/api"
@@ -162,18 +163,15 @@ export function Users({ session }: { session: Session }) {
   if (!ready) return <Skeleton className="h-80 w-full" />
 
   return (
-      <Card>
-        <CardHeader>
-          <CardTitle>Users</CardTitle>
-          <CardDescription>Roles, passwords, and accounts.</CardDescription>
-        </CardHeader>
-        <CardContent className="overflow-x-auto">
+      <SettingGroup title="Users" description="Roles, passwords, and accounts.">
+        <div className="p-4">
           {usersError !== "" ? (
             <Alert variant="destructive" className="mb-4">
               <AlertDescription>{usersError}</AlertDescription>
             </Alert>
           ) : null}
-          <table className="w-full text-sm">
+          <ScrollArea className="w-full">
+<table className="w-full text-sm">
             <thead>
               <tr className="border-b text-left">
                 <th className="py-2 font-medium">Name</th>
@@ -215,7 +213,9 @@ export function Users({ session }: { session: Session }) {
               ))}
             </tbody>
           </table>
-        </CardContent>
-      </Card>
+<ScrollBar orientation="horizontal" />
+</ScrollArea>
+        </div>
+      </SettingGroup>
   )
 }
