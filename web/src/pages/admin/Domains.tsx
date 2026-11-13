@@ -1,13 +1,13 @@
 import { useCallback, useEffect, useState, type FormEvent } from "react"
 import { Alert, AlertDescription } from "@/components/ui/alert"
 import { Button } from "@/components/ui/button"
-import { SettingGroup } from "@/components/SettingRows"
+import { SettingFooter, SettingGroup } from "@/components/SettingRows"
 import { Field, FieldDescription, FieldError, FieldGroup, FieldLabel } from "@/components/ui/field"
 import { Input } from "@/components/ui/input"
+import { ScrollArea, ScrollBar } from "@/components/ui/scroll-area"
 import { Skeleton } from "@/components/ui/skeleton"
 import { api } from "@/lib/api"
 import { errorText } from "@/lib/settings"
-import { ScrollArea, ScrollBar } from "@/components/ui/scroll-area"
 
 type Domain = {
   origin: string
@@ -87,7 +87,10 @@ export function Domains() {
   if (!ready) return <Skeleton className="h-48 w-full" />
 
   return (
-    <SettingGroup title="Domains" description="New links use the primary domain unless a user picks another. A file stays available on every domain that reaches this server. The primary domain cannot be removed.">
+    <SettingGroup
+      title="Domains"
+      description="New links use the primary domain unless a user picks another. A file stays available on every domain that reaches this server. The primary domain cannot be removed."
+    >
       <form onSubmit={addDomain} className="contents" autoComplete="off">
         <div className="p-4 flex flex-col gap-4">
           <FieldGroup>
@@ -150,14 +153,14 @@ export function Domains() {
               </tbody>
             </table>
             {domains.length === 0 && listError === "" ? <p>No domains.</p> : null}
-  <ScrollBar orientation="horizontal" />
+            <ScrollBar orientation="horizontal" />
           </ScrollArea>
         </div>
-        <div className="flex items-center gap-2 border-t px-4 py-3">
+        <SettingFooter>
           <Button type="submit" disabled={pending !== ""}>
             Add domain
           </Button>
-        </div>
+        </SettingFooter>
       </form>
     </SettingGroup>
   )

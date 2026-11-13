@@ -12,7 +12,7 @@ import {
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog"
 import { Button } from "@/components/ui/button"
-import { SettingGroup } from "@/components/SettingRows"
+import { SettingFooter, SettingGroup } from "@/components/SettingRows"
 import { Field, FieldDescription, FieldError, FieldGroup, FieldLabel } from "@/components/ui/field"
 import { Input } from "@/components/ui/input"
 import { ScrollArea } from "@/components/ui/scroll-area"
@@ -138,12 +138,12 @@ function ImportJob({ job }: { job: AdminJob }) {
               <p>Skipped</p>
               <ScrollArea className="*:data-[slot=scroll-area-viewport]:max-h-40">
                 <ul className="break-all">
-                {report.skipped.map((item, index) => (
-                  <li key={`${item.name}-${index}`}>
-                    {item.name} — {item.reason}
-                  </li>
-                ))}
-              </ul>
+                  {report.skipped.map((item, index) => (
+                    <li key={`${item.name}-${index}`}>
+                      {item.name} — {item.reason}
+                    </li>
+                  ))}
+                </ul>
               </ScrollArea>
             </div>
           ) : null}
@@ -152,12 +152,12 @@ function ImportJob({ job }: { job: AdminJob }) {
               <p>Notes</p>
               <ScrollArea className="*:data-[slot=scroll-area-viewport]:max-h-40">
                 <ul className="break-all">
-                {report.notes.map((item, index) => (
-                  <li key={`${item.name}-${index}`}>
-                    {item.name} — {item.text}
-                  </li>
-                ))}
-              </ul>
+                  {report.notes.map((item, index) => (
+                    <li key={`${item.name}-${index}`}>
+                      {item.name} — {item.text}
+                    </li>
+                  ))}
+                </ul>
               </ScrollArea>
             </div>
           ) : null}
@@ -194,7 +194,10 @@ export function Imports() {
       setUploadsError(message)
       return
     }
-    if (text === "no such user." || (text.includes("user") && !text.includes("database") && !text.includes("uploads"))) {
+    if (
+      text === "no such user." ||
+      (text.includes("user") && !text.includes("database") && !text.includes("uploads"))
+    ) {
       setUserError(message)
       return
     }
@@ -266,7 +269,9 @@ export function Imports() {
                   onChange={(event) => setDatabaseUrl(event.target.value)}
                   required
                 />
-                <FieldDescription>The address is only sent to the server; it is never shown in job lists or reports.</FieldDescription>
+                <FieldDescription>
+                  The address is only sent to the server; it is never shown in job lists or reports.
+                </FieldDescription>
                 <FieldError>{databaseError}</FieldError>
               </Field>
               <Field data-invalid={uploadsError !== "" || undefined}>
@@ -297,7 +302,7 @@ export function Imports() {
               </Field>
             </FieldGroup>
           </div>
-          <div className="flex flex-col items-start gap-3 border-t px-4 py-3">
+          <SettingFooter className="flex-col items-start gap-3">
             {formError !== "" ? (
               <Alert variant="destructive">
                 <AlertDescription>{formError}</AlertDescription>
@@ -307,11 +312,16 @@ export function Imports() {
               <Button type="submit" disabled={pending !== "" || busy}>
                 Dry run
               </Button>
-              <Button type="button" variant="outline" disabled={pending !== "" || busy} onClick={() => setConfirmReal(true)}>
+              <Button
+                type="button"
+                variant="outline"
+                disabled={pending !== "" || busy}
+                onClick={() => setConfirmReal(true)}
+              >
                 Import
               </Button>
             </div>
-          </div>
+          </SettingFooter>
         </form>
       </SettingGroup>
       <SettingGroup title="Imports" description="Zipline and Vectr imports. Running jobs refresh every 2 seconds.">
@@ -337,7 +347,8 @@ export function Imports() {
           <AlertDialogHeader>
             <AlertDialogTitle>Import from Zipline?</AlertDialogTitle>
             <AlertDialogDescription>
-              This copies files into {user.trim() === "" ? "the Vectr user" : user.trim()}. Zipline's data is not modified.
+              This copies files into {user.trim() === "" ? "the Vectr user" : user.trim()}. Zipline's data is not
+              modified.
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>

@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react"
-import { NavLink, Outlet, useLocation, useNavigate } from "react-router"
+import { NavLink, Outlet, useLocation } from "react-router"
 import {
   ChevronsUpDownIcon,
   FilesIcon,
@@ -38,6 +38,7 @@ import {
 } from "@/components/ui/sidebar"
 import { Skeleton } from "@/components/ui/skeleton"
 import { TooltipProvider } from "@/components/ui/tooltip"
+import { skipUnloadPrompt } from "@/components/SaveBar"
 import { api, type Session } from "@/lib/api"
 
 type Entry = { to: string; label: string; icon: LucideIcon }
@@ -91,7 +92,6 @@ function sidebarOpenDefault() {
 
 // session is null while it loads: the shell renders with a skeleton instead of a blank screen.
 export function Layout({ session }: { session: Session | null }) {
-  const navigate = useNavigate()
   const [pending, setPending] = useState(false)
   const account: Entry[] = [{ to: "/settings", label: "Settings", icon: SettingsIcon }]
   if (session?.role === "admin") account.push({ to: "/admin", label: "Admin", icon: ShieldIcon })
@@ -100,7 +100,10 @@ export function Layout({ session }: { session: Session | null }) {
     setPending(true)
     try {
       await api("POST", "/api/logout")
-      navigate("/login")
+      // A full page load, not navigate(): the session is gone, so the leave guard must not be able to keep
+      // the user on a form (Stay), and unsaved edits are moot.
+      skipUnloadPrompt()
+      window.location.assign("/login")
     } catch {
       // A 401 already sends the browser to /login.
     } finally {

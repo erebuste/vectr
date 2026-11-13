@@ -1,12 +1,12 @@
 import { useEffect, useState, type FormEvent } from "react"
 import { Button } from "@/components/ui/button"
-import { SettingGroup } from "@/components/SettingRows"
+import { SettingFooter, SettingGroup } from "@/components/SettingRows"
 import { Field, FieldError, FieldGroup, FieldLabel } from "@/components/ui/field"
 import { Input } from "@/components/ui/input"
+import { ScrollArea, ScrollBar } from "@/components/ui/scroll-area"
 import { Skeleton } from "@/components/ui/skeleton"
 import { api } from "@/lib/api"
 import { errorText } from "@/lib/settings"
-import { ScrollArea, ScrollBar } from "@/components/ui/scroll-area"
 
 type Invite = {
   code: string
@@ -93,10 +93,13 @@ export function Invites() {
   if (!ready) return <Skeleton className="h-80 w-full" />
 
   return (
-      <SettingGroup title="Invites" description="Create a link. Leave the hours empty for an invite that does not expire.">
-        <form onSubmit={createInvite} className="contents">
-          <div className="p-4 flex flex-col gap-4">
-            <FieldGroup>
+    <SettingGroup
+      title="Invites"
+      description="Create a link. Leave the hours empty for an invite that does not expire."
+    >
+      <form onSubmit={createInvite} className="contents">
+        <div className="p-4 flex flex-col gap-4">
+          <FieldGroup>
             <Field data-invalid={inviteError !== "" || undefined}>
               <FieldLabel htmlFor="invite-hours">Expiry in hours</FieldLabel>
               <Input
@@ -108,46 +111,46 @@ export function Invites() {
               />
               <FieldError>{inviteError}</FieldError>
             </Field>
-            </FieldGroup>
-            <ScrollArea className="w-full">
-              <table className="w-full min-w-[30rem] text-sm">
-                <thead>
-                  <tr className="border-b text-left">
-                    <th className="px-3 py-2 font-medium">Code</th>
-                    <th className="px-3 py-2 font-medium">Expires</th>
-                    <th className="px-3 py-2 font-medium">Used by</th>
-                    <th className="px-3 py-2 font-medium"></th>
+          </FieldGroup>
+          <ScrollArea className="w-full">
+            <table className="w-full min-w-[30rem] text-sm">
+              <thead>
+                <tr className="border-b text-left">
+                  <th className="px-3 py-2 font-medium">Code</th>
+                  <th className="px-3 py-2 font-medium">Expires</th>
+                  <th className="px-3 py-2 font-medium">Used by</th>
+                  <th className="px-3 py-2 font-medium"></th>
+                </tr>
+              </thead>
+              <tbody>
+                {invites.map((invite) => (
+                  <tr key={invite.code} className="border-b">
+                    <td className="px-3 py-2 font-mono">{invite.code}</td>
+                    <td className="px-3 py-2">{when(invite.expiresAt)}</td>
+                    <td className="px-3 py-2">{invite.usedBy ?? "Unused"}</td>
+                    <td className="px-3 py-2">
+                      <div className="flex gap-2">
+                        <Button type="button" variant="outline" onClick={() => copyInvite(invite.code)}>
+                          Copy link
+                        </Button>
+                        <Button type="button" variant="destructive" onClick={() => deleteInvite(invite.code)}>
+                          Delete
+                        </Button>
+                      </div>
+                    </td>
                   </tr>
-                </thead>
-                <tbody>
-                  {invites.map((invite) => (
-                    <tr key={invite.code} className="border-b">
-                      <td className="px-3 py-2 font-mono">{invite.code}</td>
-                      <td className="px-3 py-2">{when(invite.expiresAt)}</td>
-                      <td className="px-3 py-2">{invite.usedBy ?? "Unused"}</td>
-                      <td className="px-3 py-2">
-                        <div className="flex gap-2">
-                          <Button type="button" variant="outline" onClick={() => copyInvite(invite.code)}>
-                            Copy link
-                          </Button>
-                          <Button type="button" variant="destructive" onClick={() => deleteInvite(invite.code)}>
-                            Delete
-                          </Button>
-                        </div>
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-  <ScrollBar orientation="horizontal" />
-            </ScrollArea>
-          </div>
-          <div className="flex items-center gap-2 border-t px-4 py-3">
-            <Button type="submit" disabled={invitePending}>
-              Create invite
-            </Button>
-          </div>
-        </form>
-      </SettingGroup>
+                ))}
+              </tbody>
+            </table>
+            <ScrollBar orientation="horizontal" />
+          </ScrollArea>
+        </div>
+        <SettingFooter>
+          <Button type="submit" disabled={invitePending}>
+            Create invite
+          </Button>
+        </SettingFooter>
+      </form>
+    </SettingGroup>
   )
 }

@@ -2,6 +2,7 @@ import { useEffect, useState } from "react"
 import { createBrowserRouter, Navigate, RouterProvider, useOutletContext } from "react-router"
 import { Layout } from "@/components/Layout"
 import { api, type Session } from "@/lib/api"
+import { adminRedirect } from "@/lib/sections"
 import { Admin } from "@/pages/Admin"
 import { Files } from "@/pages/Files"
 import { Login } from "@/pages/Login"
@@ -14,7 +15,8 @@ import { Uploaders } from "@/pages/Uploaders"
 
 function AdminPage() {
   const session = useOutletContext<Session>()
-  if (session.role !== "admin") return <Navigate to="/files" replace />
+  const away = adminRedirect(session.role)
+  if (away !== null) return <Navigate to={away} replace />
   return <Admin session={session} />
 }
 

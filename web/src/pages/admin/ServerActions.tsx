@@ -11,7 +11,7 @@ import {
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog"
 import { Button } from "@/components/ui/button"
-import { SettingGroup } from "@/components/SettingRows"
+import { SettingFooter, SettingGroup, SettingRow } from "@/components/SettingRows"
 import { FieldError } from "@/components/ui/field"
 import { ScrollArea } from "@/components/ui/scroll-area"
 import { Switch } from "@/components/ui/switch"
@@ -83,10 +83,10 @@ function JobResult({ job }: { job: AdminJob }) {
           {result.items.length > 0 ? (
             <ScrollArea className="*:data-[slot=scroll-area-viewport]:max-h-40">
               <ul className="font-mono text-sm break-all">
-              {result.items.map((item, index) => (
-                <li key={`${item}-${index}`}>{item}</li>
-              ))}
-            </ul>
+                {result.items.map((item, index) => (
+                  <li key={`${item}-${index}`}>{item}</li>
+                ))}
+              </ul>
             </ScrollArea>
           ) : null}
         </div>
@@ -157,40 +157,53 @@ export function ServerActions() {
           <AlertDescription>{listError}</AlertDescription>
         </Alert>
       ) : null}
-      <SettingGroup title="Clear zero-byte files" description="Deletes files recorded as 0 bytes, and their rows, after you confirm.">
+      <SettingGroup
+        title="Clear zero-byte files"
+        description="Deletes files recorded as 0 bytes, and their rows, after you confirm."
+      >
         <div className="p-4 flex flex-col gap-3">
           <p>{zeroCount === null ? "Counting zero-byte files." : `${zeroCount} zero-byte files.`}</p>
           <FieldError>{zeroError}</FieldError>
           <FieldError>{errorFor("clear-zero")}</FieldError>
         </div>
-        <div className="flex items-center gap-2 border-t px-4 py-3">
-          <Button type="button" disabled={pending !== "" || zeroCount === null || zeroError !== ""} onClick={() => setConfirmZero(true)}>
+        <SettingFooter>
+          <Button
+            type="button"
+            disabled={pending !== "" || zeroCount === null || zeroError !== ""}
+            onClick={() => setConfirmZero(true)}
+          >
             Clear zero-byte files
           </Button>
-        </div>
+        </SettingFooter>
       </SettingGroup>
-      <SettingGroup title="Clear temp files" description="Deletes leftovers in the temp folder older than one hour. An upload in progress or an export that is still building is kept.">
-        <div className="p-4">
-          <FieldError>{errorFor("clear-temp")}</FieldError>
-        </div>
-        <div className="flex items-center gap-2 border-t px-4 py-3">
+      <SettingGroup
+        title="Clear temp files"
+        description="Deletes leftovers in the temp folder older than one hour. An upload in progress or an export that is still building is kept."
+      >
+        {errorFor("clear-temp") !== "" ? (
+          <div className="p-4">
+            <FieldError>{errorFor("clear-temp")}</FieldError>
+          </div>
+        ) : null}
+        <SettingFooter>
           <Button type="button" disabled={pending !== ""} onClick={() => void run("clear-temp", {})}>
             Clear temp files
           </Button>
-        </div>
+        </SettingFooter>
       </SettingGroup>
-      <SettingGroup title="Re-check file sizes" description="Re-reads every file's size from disk and corrects the records. Missing files are listed.">
-        <div className="p-4 flex flex-col gap-3">
-          <div className="flex items-start justify-between gap-4">
-            <div className="flex flex-col gap-1">
-              <label htmlFor="delete-missing" className="text-sm font-medium">Delete missing files</label>
-              <p className="text-sm text-muted-foreground">When this is ticked, records for files missing from disk are deleted too.</p>
-            </div>
-            <Switch id="delete-missing" checked={deleteMissing} onCheckedChange={setDeleteMissing} />
-          </div>
-          <FieldError>{errorFor("requery-size")}</FieldError>
-        </div>
-        <div className="flex items-center gap-2 border-t px-4 py-3">
+      <SettingGroup
+        title="Re-check file sizes"
+        description="Re-reads every file's size from disk and corrects the records. Missing files are listed."
+      >
+        <SettingRow
+          label="Delete missing files"
+          description="When this is ticked, records for files missing from disk are deleted too."
+          htmlFor="delete-missing"
+          error={errorFor("requery-size")}
+        >
+          <Switch id="delete-missing" checked={deleteMissing} onCheckedChange={setDeleteMissing} />
+        </SettingRow>
+        <SettingFooter>
           <Button
             type="button"
             disabled={pending !== ""}
@@ -201,24 +214,22 @@ export function ServerActions() {
           >
             Re-check file sizes
           </Button>
-        </div>
+        </SettingFooter>
       </SettingGroup>
       <SettingGroup title="Generate thumbnails" description="Queues thumbnail work in the background.">
-        <div className="p-4 flex flex-col gap-3">
-          <div className="flex items-start justify-between gap-4">
-            <div className="flex flex-col gap-1">
-              <label htmlFor="redo-all" className="text-sm font-medium">Redo all thumbnails</label>
-              <p className="text-sm text-muted-foreground">Leave this off to queue only missing or failed thumbnails.</p>
-            </div>
-            <Switch id="redo-all" checked={redoAll} onCheckedChange={setRedoAll} />
-          </div>
-          <FieldError>{errorFor("thumbnails")}</FieldError>
-        </div>
-        <div className="flex items-center gap-2 border-t px-4 py-3">
+        <SettingRow
+          label="Redo all thumbnails"
+          description="Leave this off to queue only missing or failed thumbnails."
+          htmlFor="redo-all"
+          error={errorFor("thumbnails")}
+        >
+          <Switch id="redo-all" checked={redoAll} onCheckedChange={setRedoAll} />
+        </SettingRow>
+        <SettingFooter>
           <Button type="button" disabled={pending !== ""} onClick={() => void run("thumbnails", { all: redoAll })}>
             Generate thumbnails
           </Button>
-        </div>
+        </SettingFooter>
       </SettingGroup>
       <SettingGroup title="Recent actions" description="Running jobs refresh every 2 seconds.">
         <div className="p-4">

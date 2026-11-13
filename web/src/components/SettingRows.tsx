@@ -1,4 +1,5 @@
 import type { ReactNode } from "react"
+import { cn } from "cn"
 
 export function SettingGroup({
   title,
@@ -51,4 +52,8 @@ export function SettingRow({
       </div>
     </div>
   )
+}
+
+export function SettingFooter({ className, children }: { className?: string; children: ReactNode }) {
+  return <div className={cn("flex items-center gap-2 border-t px-4 py-3", className)}>{children}</div>
 }

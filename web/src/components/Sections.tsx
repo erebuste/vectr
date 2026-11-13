@@ -19,7 +19,8 @@ export function SectionLayout({
   return (
     <div className="flex flex-col gap-6 lg:flex-row lg:gap-8">
       <nav aria-label="Sections" className="lg:w-44 lg:shrink-0">
-        <ScrollArea className="lg:hidden">
+        {/* The right edge fades so the strip reads as scrollable on touch. */}
+        <ScrollArea className="[mask-image:linear-gradient(to_right,black_calc(100%-2rem),transparent)] lg:hidden">
           <ul className="flex w-max gap-1 pb-2">
             {sections.map((s) => (
               <li key={s.slug}>
@@ -29,9 +30,12 @@ export function SectionLayout({
               </li>
             ))}
           </ul>
-          <ScrollBar orientation="horizontal" className="opacity-0 transition-opacity data-[hovering]:opacity-100 data-[scrolling]:opacity-100" />
+          <ScrollBar
+            orientation="horizontal"
+            className="opacity-0 transition-opacity data-[hovering]:opacity-100 data-[scrolling]:opacity-100"
+          />
         </ScrollArea>
-        <ul className={cn("hidden flex-col gap-1 lg:sticky lg:top-20 lg:flex")}>
+        <ul className="hidden flex-col gap-1 lg:sticky lg:top-20 lg:flex">
           {sections.map((s) => (
             <li key={s.slug}>
               <NavLink to={`${base}/${s.slug}`} className={cn(link, "block")}>

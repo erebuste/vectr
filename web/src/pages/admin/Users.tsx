@@ -164,15 +164,15 @@ export function Users({ session }: { session: Session }) {
   if (!ready) return <Skeleton className="h-80 w-full" />
 
   return (
-      <SettingGroup title="Users" description="Roles, passwords, and accounts.">
-        <div className="p-4">
-          {usersError !== "" ? (
-            <Alert variant="destructive" className="mb-4">
-              <AlertDescription>{usersError}</AlertDescription>
-            </Alert>
-          ) : null}
-          <ScrollArea className="w-full">
-<table className="w-full min-w-[46rem] text-sm">
+    <SettingGroup title="Users" description="Roles, passwords, and accounts.">
+      <div className="p-4">
+        {usersError !== "" ? (
+          <Alert variant="destructive" className="mb-4">
+            <AlertDescription>{usersError}</AlertDescription>
+          </Alert>
+        ) : null}
+        <ScrollArea className="w-full">
+          <table className="w-full min-w-[46rem] text-sm">
             <thead>
               <tr className="border-b text-left">
                 <th className="px-3 py-2 font-medium">Name</th>
@@ -214,9 +214,9 @@ export function Users({ session }: { session: Session }) {
               ))}
             </tbody>
           </table>
-<ScrollBar orientation="horizontal" />
-</ScrollArea>
-        </div>
-      </SettingGroup>
+          <ScrollBar orientation="horizontal" />
+        </ScrollArea>
+      </div>
+    </SettingGroup>
   )
 }

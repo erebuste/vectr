@@ -14,12 +14,12 @@ import {
 import { Button } from "@/components/ui/button"
 import { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle } from "@/components/ui/card"
 import { FieldError } from "@/components/ui/field"
+import { ScrollArea } from "@/components/ui/scroll-area"
 import { api, type Session } from "@/lib/api"
 import { formatBytes } from "@/lib/format"
 import { errorText, jobListPhase, usePolledList, type AdminJob } from "@/lib/settings"
 import { configureUpload, uploadImport } from "@/lib/upload"
 import { Page } from "@/components/Page"
-import { ScrollArea } from "@/components/ui/scroll-area"
 
 type ImportReport = {
   imported: number

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest"
-import { adminSections, resolveSection, settingsSections } from "./sections"
+import { adminRedirect, adminSections, resolveSection, settingsSections } from "./sections"
 
 describe("resolveSection", () => {
   it("keeps a known slug", () => {
@@ -23,5 +23,13 @@ describe("resolveSection", () => {
       "actions",
       "imports",
     ])
+  })
+})
+
+describe("adminRedirect", () => {
+  it("sends everyone but admins to /files", () => {
+    expect(adminRedirect("user")).toBe("/files")
+    expect(adminRedirect("")).toBe("/files")
+    expect(adminRedirect("admin")).toBeNull()
   })
 })

@@ -20,3 +20,8 @@ export function resolveSection(sections: Section[], slug: string | undefined): {
   if (slug && sections.some((s) => s.slug === slug)) return { slug, redirect: false }
   return { slug: sections[0].slug, redirect: true }
 }
+
+// Where a non-admin opening an admin page is sent; null when the role may stay.
+export function adminRedirect(role: string): string | null {
+  return role === "admin" ? null : "/files"
+}

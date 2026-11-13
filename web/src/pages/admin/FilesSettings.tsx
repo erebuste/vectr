@@ -336,7 +336,12 @@ export function FilesSettings() {
               aria-invalid={errors.nameFormat !== "" || undefined}
             />
           </SettingRow>
-          <SettingRow label="Random name length" description="From 4 to 32. The default is 8." htmlFor="random-length" error={errors.randomLength}>
+          <SettingRow
+            label="Random name length"
+            description="From 4 to 32. The default is 8."
+            htmlFor="random-length"
+            error={errors.randomLength}
+          >
             <Input
               id="random-length"
               value={randomLength}
@@ -346,7 +351,12 @@ export function FilesSettings() {
               required
             />
           </SettingRow>
-          <SettingRow label="Gfycat word count" description="From 1 to 5." htmlFor="word-count" error={errors.wordCount}>
+          <SettingRow
+            label="Gfycat word count"
+            description="From 1 to 5."
+            htmlFor="word-count"
+            error={errors.wordCount}
+          >
             <Input
               id="word-count"
               value={wordCount}
@@ -365,7 +375,12 @@ export function FilesSettings() {
               choices={SEPARATOR_CHOICES}
             />
           </SettingRow>
-          <SettingRow label="Date pattern" description="Use YYYY, MM, DD, HH, mm and ss." htmlFor="date-pattern" error={errors.datePattern}>
+          <SettingRow
+            label="Date pattern"
+            description="Use YYYY, MM, DD, HH, mm and ss."
+            htmlFor="date-pattern"
+            error={errors.datePattern}
+          >
             <Input
               id="date-pattern"
               value={datePattern}
@@ -387,7 +402,12 @@ export function FilesSettings() {
               required
             />
           </SettingRow>
-          <SettingRow label="Disabled extensions" description="Comma-separated. Case and a leading dot are ignored." htmlFor="disabled-ext" error={errors.disabledExt}>
+          <SettingRow
+            label="Disabled extensions"
+            description="Comma-separated. Case and a leading dot are ignored."
+            htmlFor="disabled-ext"
+            error={errors.disabledExt}
+          >
             <Input
               id="disabled-ext"
               value={extensions}
@@ -397,7 +417,11 @@ export function FilesSettings() {
               placeholder="exe, bat, sh"
             />
           </SettingRow>
-          <SettingRow label="Assume MIME types" description="On, the extension's type wins. Off, the file's content is checked first." htmlFor="assume-mime">
+          <SettingRow
+            label="Assume MIME types"
+            description="On, the extension's type wins. Off, the file's content is checked first."
+            htmlFor="assume-mime"
+          >
             <Switch id="assume-mime" checked={assumeMime} onCheckedChange={setAssumeMime} />
           </SettingRow>
         </SettingGroup>
@@ -405,7 +429,11 @@ export function FilesSettings() {
           title="Images"
           description="These apply to the next upload. A failed conversion or GPS removal still stores the file."
         >
-          <SettingRow label="Remove GPS metadata" description="On, location data is removed from JPEG, PNG and WebP before they are stored." htmlFor="strip-gps">
+          <SettingRow
+            label="Remove GPS metadata"
+            description="On, location data is removed from JPEG, PNG and WebP before they are stored."
+            htmlFor="strip-gps"
+          >
             <Switch id="strip-gps" checked={stripGps} onCheckedChange={setStripGps} />
           </SettingRow>
           <SettingRow label="Default conversion" htmlFor="convert-target" error={errors.convert}>
@@ -419,7 +447,12 @@ export function FilesSettings() {
           </SettingRow>
         </SettingGroup>
         <SettingGroup title="Links" description="How file links work.">
-          <SettingRow label="File route" description="Changing this breaks every existing link." htmlFor="file-route" error={errors.route}>
+          <SettingRow
+            label="File route"
+            description="Changing this breaks every existing link."
+            htmlFor="file-route"
+            error={errors.route}
+          >
             <Input
               id="file-route"
               value={route}
@@ -429,7 +462,12 @@ export function FilesSettings() {
               required
             />
           </SettingRow>
-          <SettingRow label="Default expiration" description="For example 30d or 12h. Leave empty for no default. An upload can send never." htmlFor="default-expiration" error={errors.defaultExpiration}>
+          <SettingRow
+            label="Default expiration"
+            description="For example 30d or 12h. Leave empty for no default. An upload can send never."
+            htmlFor="default-expiration"
+            error={errors.defaultExpiration}
+          >
             <Input
               id="default-expiration"
               value={defaultExpiration}
@@ -441,28 +479,28 @@ export function FilesSettings() {
         </SettingGroup>
       </form>
       <SaveBar dirty={dirty} pending={pending} error={errors.form} note={note} form="admin-files" onReset={reset} />
-    <AlertDialog open={confirmOpen} onOpenChange={setConfirmOpen}>
-      <AlertDialogContent>
-        <AlertDialogHeader>
-          <AlertDialogTitle>Change the file route?</AlertDialogTitle>
-          <AlertDialogDescription>
-            Changing this breaks every existing link. The route will change from {savedRoute} to {pendingBody?.route}.
-          </AlertDialogDescription>
-        </AlertDialogHeader>
-        <AlertDialogFooter>
-          <AlertDialogCancel>Cancel</AlertDialogCancel>
-          <AlertDialogAction
-            type="button"
-            disabled={pending || pendingBody === null}
-            onClick={() => {
-              if (pendingBody !== null) void save(pendingBody)
-            }}
-          >
-            Change route
-          </AlertDialogAction>
-        </AlertDialogFooter>
-      </AlertDialogContent>
-    </AlertDialog>
+      <AlertDialog open={confirmOpen} onOpenChange={setConfirmOpen}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Change the file route?</AlertDialogTitle>
+            <AlertDialogDescription>
+              Changing this breaks every existing link. The route will change from {savedRoute} to {pendingBody?.route}.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>Cancel</AlertDialogCancel>
+            <AlertDialogAction
+              type="button"
+              disabled={pending || pendingBody === null}
+              onClick={() => {
+                if (pendingBody !== null) void save(pendingBody)
+              }}
+            >
+              Change route
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
       {leaveGuard}
     </div>
   )
