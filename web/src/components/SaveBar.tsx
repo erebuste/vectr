@@ -1,10 +1,8 @@
-import { useEffect, useRef } from "react"
+import { useEffect } from "react"
 import { useBlocker } from "react-router"
 import { Loader2Icon } from "lucide-react"
 import {
   AlertDialog,
-  AlertDialogAction,
-  AlertDialogCancel,
   AlertDialogContent,
   AlertDialogDescription,
   AlertDialogFooter,
@@ -12,7 +10,7 @@ import {
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog"
 import { Button } from "@/components/ui/button"
-import { shouldBlock } from "@/lib/dirty"
+import { leaveAction, shouldBlock } from "@/lib/dirty"
 
 export function SaveBar({
   dirty,
@@ -52,10 +50,14 @@ export function SaveBar({
 
 // The confirm dialog for leaving with unsaved edits; render it in the section.
 export function useLeaveGuard(dirty: boolean) {
-  const leaving = useRef(false)
   const blocker = useBlocker(({ currentLocation, nextLocation }) =>
     shouldBlock(dirty, currentLocation.pathname, nextLocation.pathname),
   )
+  const action = leaveAction(dirty, blocker.state)
+
+  useEffect(() => {
+    if (action === "proceed") blocker.proceed?.()
+  }, [action, blocker])
 
   useEffect(() => {
     if (!dirty) return
@@ -64,22 +66,21 @@ export function useLeaveGuard(dirty: boolean) {
     return () => window.removeEventListener("beforeunload", warn)
   }, [dirty])
 
-  if (blocker.state !== "blocked") return null
+  if (action !== "ask") return null
   return (
-    <AlertDialog open onOpenChange={(open) => (open || leaving.current ? undefined : blocker.reset())}>
+    <AlertDialog open onOpenChange={(open) => (open ? undefined : blocker.reset?.())}>
       <AlertDialogContent>
         <AlertDialogHeader>
           <AlertDialogTitle>Leave without saving?</AlertDialogTitle>
           <AlertDialogDescription>Your changes to this section will be lost.</AlertDialogDescription>
         </AlertDialogHeader>
         <AlertDialogFooter>
-          <AlertDialogCancel>Stay</AlertDialogCancel>
-          <AlertDialogAction type="button" onClick={() => {
-              leaving.current = true
-              blocker.proceed()
-            }}>
+          <Button type="button" variant="outline" onClick={() => blocker.reset?.()}>
+            Stay
+          </Button>
+          <Button type="button" onClick={() => blocker.proceed?.()}>
             Leave
-          </AlertDialogAction>
+          </Button>
         </AlertDialogFooter>
       </AlertDialogContent>
     </AlertDialog>

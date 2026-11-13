@@ -401,7 +401,10 @@ export function FilesSettings() {
             <Switch id="assume-mime" checked={assumeMime} onCheckedChange={setAssumeMime} />
           </SettingRow>
         </SettingGroup>
-        <SettingGroup title="Images" description="Processing applied to uploaded images.">
+        <SettingGroup
+          title="Images"
+          description="These apply to the next upload. A failed conversion or GPS removal still stores the file."
+        >
           <SettingRow label="Remove GPS metadata" description="On, location data is removed from JPEG, PNG and WebP before they are stored." htmlFor="strip-gps">
             <Switch id="strip-gps" checked={stripGps} onCheckedChange={setStripGps} />
           </SettingRow>

@@ -11,3 +11,10 @@ export function sameValues(a: Record<string, unknown> | null, b: Record<string, 
 export function shouldBlock(dirty: boolean, fromPath: string, toPath: string): boolean {
   return dirty && fromPath !== toPath
 }
+
+// What the leave guard should do for the router's blocker state:
+// ask the user, let the navigation through (nothing left to lose), or nothing.
+export function leaveAction(dirty: boolean, blockerState: string): "proceed" | "ask" | "none" {
+  if (blockerState !== "blocked") return "none"
+  return dirty ? "ask" : "proceed"
+}

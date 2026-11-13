@@ -120,14 +120,20 @@ export function UploadDefaults() {
 
   useEffect(() => {
     let gone = false
-    api<{ app?: DefaultsWire; manual?: DefaultsWire }>("GET", "/api/me/upload-defaults")
-      .then((prefs) => {
+    // The outlet session is from page load and goes stale after a save, so read the domain afresh.
+    Promise.all([
+      api<{ app?: DefaultsWire; manual?: DefaultsWire }>("GET", "/api/me/upload-defaults"),
+      api<Session>("GET", "/api/me"),
+    ])
+      .then(([prefs, me]) => {
         if (gone) return
         const nextApp = groupFrom(prefs.app)
         const nextManual = groupFrom(prefs.manual)
         setApp(nextApp)
         setManual(nextManual)
-        setLoaded(snapshot(session.domain, nextApp, nextManual))
+        setDomain(me.domain)
+        setSavedDomain(me.domain)
+        setLoaded(snapshot(me.domain, nextApp, nextManual))
       })
       .catch((err: unknown) => {
         if (!gone) setDefaultsError(errorText(err))
@@ -170,7 +176,7 @@ export function UploadDefaults() {
   }
 
   const origins = session.domains.map((item) => item.origin)
-  if (session.domain !== "" && !origins.includes(session.domain)) origins.unshift(session.domain)
+  if (savedDomain !== "" && !origins.includes(savedDomain)) origins.unshift(savedDomain)
 
   if (!defaultsReady) return <Skeleton className="h-64 w-full" />
 

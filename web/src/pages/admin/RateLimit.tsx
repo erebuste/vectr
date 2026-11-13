@@ -3,6 +3,7 @@ import { Alert, AlertDescription } from "@/components/ui/alert"
 import { Input } from "@/components/ui/input"
 import { Skeleton } from "@/components/ui/skeleton"
 import { Switch } from "@/components/ui/switch"
+import { Textarea } from "@/components/ui/textarea"
 import { SaveBar, useLeaveGuard } from "@/components/SaveBar"
 import { SettingGroup, SettingRow } from "@/components/SettingRows"
 import { sameValues } from "@/lib/dirty"
@@ -171,7 +172,10 @@ export function RateLimit() {
   return (
     <div className="flex flex-col gap-6">
       <form id="admin-rate-limit" onSubmit={onSubmit} autoComplete="off" className="flex flex-col gap-6">
-        <SettingGroup title="Uploads" description="Upload bursts are counted per user.">
+        <SettingGroup
+          title="Uploads"
+          description="Upload bursts are counted per user. Link guessing is a separate limit and stays on."
+        >
           <SettingRow label="Limit uploads" description="A split upload counts once, when it is created." htmlFor="rate-enabled">
             <Switch id="rate-enabled" checked={enabled} onCheckedChange={setEnabled} />
           </SettingRow>
@@ -199,7 +203,7 @@ export function RateLimit() {
             />
           </SettingRow>
         </SettingGroup>
-        <SettingGroup title="Link guessing" description="A separate limit that stays on.">
+        <SettingGroup title="Link guessing">
           <SettingRow
             label="Link-guess misses per minute"
             description="After this many missing file links in a minute, that address is refused for the rest of the minute."
@@ -223,9 +227,8 @@ export function RateLimit() {
             htmlFor="allow-list"
             error={errors.allowList}
           >
-            <textarea
+            <Textarea
               id="allow-list"
-              className="min-h-20 w-full rounded-lg border border-input bg-transparent px-2.5 py-1 text-sm outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 aria-invalid:border-destructive dark:bg-input/30"
               value={allowList}
               spellCheck={false}
               aria-invalid={errors.allowList !== "" || undefined}

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest"
-import { sameValues, shouldBlock } from "./dirty"
+import { leaveAction, sameValues, shouldBlock } from "./dirty"
 
 describe("sameValues", () => {
   it("is true for equal snapshots", () => {
@@ -25,5 +25,21 @@ describe("shouldBlock", () => {
     expect(shouldBlock(true, "/admin/files", "/admin/domains")).toBe(true)
     expect(shouldBlock(true, "/admin/files", "/admin/files")).toBe(false)
     expect(shouldBlock(false, "/admin/files", "/files")).toBe(false)
+  })
+})
+
+describe("leaveAction", () => {
+  it("asks while blocked with unsaved edits", () => {
+    expect(leaveAction(true, "blocked")).toBe("ask")
+  })
+
+  it("lets the user through once a blocked navigation has nothing left to lose", () => {
+    expect(leaveAction(false, "blocked")).toBe("proceed")
+  })
+
+  it("does nothing when not blocked", () => {
+    expect(leaveAction(true, "unblocked")).toBe("none")
+    expect(leaveAction(false, "unblocked")).toBe("none")
+    expect(leaveAction(true, "proceeding")).toBe("none")
   })
 })
