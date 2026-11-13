@@ -25,6 +25,7 @@ import { FilesSettings } from "@/pages/admin/FilesSettings"
 import { Imports } from "@/pages/admin/Imports"
 import { RateLimit } from "@/pages/admin/RateLimit"
 import { ServerActions } from "@/pages/admin/ServerActions"
+import { Page } from "@/components/Page"
 
 const ROLE_CHOICES = [
   { value: "user", label: "user" },
@@ -232,7 +233,7 @@ export function Admin({ session }: { session: Session }) {
   if (!ready) return <Skeleton className="h-80 w-full" />
 
   return (
-    <div className="mx-auto flex max-w-5xl flex-col gap-6">
+    <Page title="Admin" description="Settings for the whole server." width="wide">
       <Tabs defaultValue="users" className="gap-6">
         <TabsList className="h-auto max-w-full flex-wrap justify-start">
           <TabsTrigger value="users">Users</TabsTrigger>
@@ -377,6 +378,6 @@ export function Admin({ session }: { session: Session }) {
           <Imports />
         </TabsContent>
       </Tabs>
-    </div>
+    </Page>
   )
 }

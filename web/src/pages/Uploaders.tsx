@@ -21,6 +21,7 @@ import { api, type Session } from "@/lib/api"
 import { convertChoices, keepNameChoices, nameFormatChoices, withDefault } from "@/lib/choices"
 import { errorText } from "@/lib/settings"
 import { downloadSxcu } from "@/lib/sxcu"
+import { Page } from "@/components/Page"
 
 const FORMAT_CHOICES = withDefault("Default", nameFormatChoices)
 const CONVERT_CHOICES = withDefault("Default", convertChoices)
@@ -205,7 +206,7 @@ export function Uploaders() {
   const removing = items?.find((item) => item.id === removeId)
 
   return (
-    <div className="mx-auto flex max-w-3xl flex-col gap-6">
+    <Page title="Uploaders" description="Tokens and settings for ShareX and other upload tools." width="wide">
       {token !== "" ? (
         <Card>
           <CardHeader>
@@ -416,6 +417,6 @@ export function Uploaders() {
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
-    </div>
+    </Page>
   )
 }

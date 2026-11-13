@@ -10,6 +10,7 @@ import { ChoiceSelect } from "@/components/ChoiceSelect"
 import { api, type Session } from "@/lib/api"
 import { convertChoices, keepNameChoices, nameFormatChoices, withDefault } from "@/lib/choices"
 import { errorText } from "@/lib/settings"
+import { Page } from "@/components/Page"
 
 type Group = {
   nameFormat: string
@@ -165,7 +166,7 @@ export function Settings() {
   if (session.domain !== "" && !origins.includes(session.domain)) origins.unshift(session.domain)
 
   return (
-    <div className="mx-auto flex max-w-3xl flex-col gap-6">
+    <Page title="Settings" description="Your password and upload defaults." width="wide">
       <Card>
         <CardHeader>
           <CardTitle>Password</CardTitle>
@@ -269,6 +270,6 @@ export function Settings() {
           </form>
         )}
       </Card>
-    </div>
+    </Page>
   )
 }

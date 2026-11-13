@@ -11,6 +11,7 @@ import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group"
 import { ApiError, api } from "@/lib/api"
 import { groupKey, groupLabel, monthEnd, type DateGroup } from "@/lib/groups"
+import { Page } from "@/components/Page"
 
 type GroupBy = DateGroup | "application"
 type Counts = { all: number; image: number; gif: number; video: number; text: number; other: number }
@@ -325,9 +326,9 @@ export function Files() {
   }
 
   return (
-    <div className="flex gap-6">
+    <Page title="Files" description="Everything you've uploaded." width="full">
+      <div className="flex gap-6">
       <div className="flex min-w-0 flex-1 flex-col gap-4">
-        <h1 className="sr-only">Files</h1>
         <div className="flex flex-wrap items-end justify-between gap-3">
           <Field orientation="horizontal" className="w-full max-w-sm">
             <FieldLabel htmlFor="file-search">Search</FieldLabel>
@@ -431,6 +432,7 @@ export function Files() {
         <div ref={sentinelRef} className="h-8" />
       </div>
       {by !== "application" && months.length > 0 ? <DateRail months={months} active={activeMonth} onJump={jump} /> : null}
-    </div>
+      </div>
+    </Page>
   )
 }

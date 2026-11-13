@@ -5,6 +5,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import { Skeleton } from "@/components/ui/skeleton"
 import { ApiError, api, type Session } from "@/lib/api"
 import { formatBytes } from "@/lib/format"
+import { Page } from "@/components/Page"
 
 type TypeRow = { ext: string; files: number; bytes: number }
 type StatsReply = { files: number; bytes: number; types: TypeRow[] }
@@ -94,7 +95,7 @@ export function Stats() {
   }, [session.role])
 
   return (
-    <div className="mx-auto flex max-w-3xl flex-col gap-6">
+    <Page title="Stats" description="Storage and upload numbers." width="wide">
       {error !== "" ? (
         <Alert variant="destructive">
           <AlertDescription>{error}</AlertDescription>
@@ -104,6 +105,6 @@ export function Stats() {
       {session.role === "admin" && !wholeFailed ? (
         whole ? <StatsBlock title="Whole server" stats={whole} /> : <Skeleton className="h-40 w-full" />
       ) : null}
-    </div>
+    </Page>
   )
 }

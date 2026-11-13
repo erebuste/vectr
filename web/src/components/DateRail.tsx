@@ -41,7 +41,7 @@ export function DateRail({
   }, [active])
 
   return (
-    <ScrollArea className="sticky top-6 w-36 shrink-0 self-start *:data-[slot=scroll-area-viewport]:max-h-[calc(100svh-3rem)]">
+    <ScrollArea className="sticky top-20 w-36 shrink-0 self-start *:data-[slot=scroll-area-viewport]:max-h-[calc(100svh-6rem)]">
       <nav ref={railRef} aria-label="Months" className="flex flex-col gap-4 pr-3">
         {byYear(months).map((year) => (
           <div key={year.year} className="flex flex-col gap-1">

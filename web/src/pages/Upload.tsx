@@ -11,6 +11,7 @@ import { convertChoices, keepNameChoices, nameFormatChoices, withDefault } from 
 import { formatBytes } from "@/lib/format"
 import { errorText as settingsError } from "@/lib/settings"
 import { configureUpload, uploadFile, type UploadOptions } from "@/lib/upload"
+import { Page } from "@/components/Page"
 
 const FORMAT_CHOICES = withDefault("Default", nameFormatChoices)
 const CONVERT_CHOICES = withDefault("Default", convertChoices)
@@ -169,7 +170,7 @@ export function Upload() {
   }
 
   return (
-    <div className="mx-auto flex max-w-3xl flex-col gap-6">
+    <Page title="Upload" description="Send files with your default options or change them for this batch." width="narrow">
       <Card>
         <CardHeader>
           <CardTitle>Upload</CardTitle>
@@ -304,6 +305,6 @@ export function Upload() {
           </Card>
         )
       })}
-    </div>
+    </Page>
   )
 }

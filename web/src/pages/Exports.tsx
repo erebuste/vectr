@@ -18,6 +18,7 @@ import { api, type Session } from "@/lib/api"
 import { formatBytes } from "@/lib/format"
 import { errorText, jobListPhase, usePolledList, type AdminJob } from "@/lib/settings"
 import { configureUpload, uploadImport } from "@/lib/upload"
+import { Page } from "@/components/Page"
 
 type ImportReport = {
   imported: number
@@ -208,7 +209,7 @@ export function Exports() {
   const importPhase = jobListPhase(imports.loaded, imports.items.length)
 
   return (
-    <div className="mx-auto flex max-w-3xl flex-col gap-6">
+    <Page title="Exports" description="Download everything you've uploaded, or restore an export." width="wide">
       <Card>
         <CardHeader>
           <CardTitle>Export</CardTitle>
@@ -323,6 +324,6 @@ export function Exports() {
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
-    </div>
+    </Page>
   )
 }
