@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Copies a Zipline v4.3.2 instance's files into Vectr, keeping every /i/<name> link.
+# Copies a Zipline v4 instance (tested with 4.3.2 and 4.8.3)'s files into Vectr, keeping every /i/<name> link.
 # Usage: bash scripts/zipline-import.sh <zipline db container> <zipline uploads dir> <vectr username> [--dry-run]
 #
 # 1. pg_dump runs inside Zipline's database container (user and database "zipline", or

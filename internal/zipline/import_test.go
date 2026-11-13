@@ -38,13 +38,19 @@ type fixture struct {
 	userID  int64
 }
 
-// setup makes a Vectr test server and a Zipline v4.3.2 database (from testdata) with an empty uploads folder.
+// setup makes a Vectr test server and a Zipline v4.8.3 database (from testdata) with an empty uploads folder.
 func setup(t *testing.T) *fixture {
+	t.Helper()
+	return setupSchema(t, "zipline-v4.8.3-schema.sql")
+}
+
+// setupSchema is setup with the named Zipline schema from testdata.
+func setupSchema(t *testing.T, name string) *fixture {
 	t.Helper()
 	ctx := context.Background()
 	env := testutil.New(t)
 	zURL := testutil.NewDatabase(t)
-	schema, err := os.ReadFile(filepath.Join("testdata", "zipline-v4.3.2-schema.sql"))
+	schema, err := os.ReadFile(filepath.Join("testdata", name))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -476,5 +482,29 @@ func TestImportNameTakenDuringImport(t *testing.T) {
 	f.getBytes(t, "race.png", gifBytes)
 	if row := f.row(t, "race.png"); row.Mime != "image/gif" {
 		t.Fatalf("row replaced: %+v", row)
+	}
+}
+
+// v4.3.2 (Prisma) keeps timestamps without a time zone, holding UTC; v4.8.3 (Drizzle) made them
+// timestamptz. The same instant must come out of both.
+func TestImportReadsBothZiplineSchemas(t *testing.T) {
+	for _, schema := range []string{"zipline-v4.3.2-schema.sql", "zipline-v4.8.3-schema.sql"} {
+		t.Run(schema, func(t *testing.T) {
+			f := setupSchema(t, schema)
+			f.addFile(t, "both.txt", []byte("hello"))
+			expires := created.Add(48 * time.Hour)
+			f.zexec(t, `UPDATE "File" SET "deletesAt" = $1, "maxViews" = 3, views = 1 WHERE name = 'both.txt'`, expires)
+			rep := f.run(t, f.options(false))
+			if rep.Found != 1 || rep.Imported != 1 {
+				t.Fatalf("report %+v", rep)
+			}
+			row := f.row(t, "both.txt")
+			if !row.CreatedAt.Equal(created) {
+				t.Errorf("created %v, want %v", row.CreatedAt, created)
+			}
+			if row.ExpiresAt == nil || !row.ExpiresAt.Equal(expires) {
+				t.Errorf("expires %v, want %v", row.ExpiresAt, expires)
+			}
+		})
 	}
 }

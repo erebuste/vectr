@@ -1,4 +1,4 @@
-// Package zipline copies files from a Zipline v4.3.2 database and uploads folder into Vectr.
+// Package zipline copies files from a Zipline v4 database (tested with 4.3.2 and 4.8.3) and uploads folder into Vectr.
 // Zipline's data is only read: plain SELECTs in one read-only transaction, and source files opened
 // for reading. Each file keeps its Zipline name, so its /i/<name> link is unchanged.
 package zipline
@@ -84,7 +84,7 @@ func ImportFrom(ctx context.Context, spec, vectrURL string, o Options) (Report, 
 	return Import(ctx, o)
 }
 
-// ziplineFile is one row of Zipline's "File" table (see testdata/zipline-v4.3.2-schema.sql).
+// ziplineFile is one row of Zipline's "File" table (see the schemas in testdata).
 type ziplineFile struct {
 	Name         string
 	OriginalName *string
@@ -102,7 +102,8 @@ func readFiles(ctx context.Context, db *pgxpool.Pool) ([]ziplineFile, error) {
 		return nil, fmt.Errorf("read the Zipline database: %w", err)
 	}
 	defer tx.Rollback(ctx)
-	// "createdAt" and "deletesAt" are timestamp without time zone holding UTC (Prisma); pgx reads them as UTC.
+	// "createdAt" and "deletesAt" are timestamp without time zone holding UTC up to v4.7 (Prisma) and
+	// timestamptz from v4.8 (Drizzle); pgx reads both as the same instant.
 	rows, err := tx.Query(ctx, `SELECT "name", "originalName", "size", "createdAt", "deletesAt", "maxViews", "views", "password"
 		FROM "File" ORDER BY "createdAt", "id"`)
 	if err != nil {
@@ -216,7 +217,7 @@ func importOne(ctx context.Context, o Options, root *os.Root, zf ziplineFile) (r
 	case !errors.Is(err, store.ErrNotFound):
 		return r, err
 	}
-	// Zipline v4.3.2 hashes with node "argon2" defaults (argon2id); Vectr checks only argon2id.
+	// Zipline v4 hashes with node "argon2" defaults (argon2id); Vectr checks only argon2id.
 	if !restore && zf.Password != nil && !httpapi.ValidPasswordHash(*zf.Password) {
 		return result{skip: "password in a form Vectr cannot check"}, nil
 	}

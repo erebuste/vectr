@@ -176,7 +176,7 @@ it restores both and starts the stack. Users, settings and every link come back 
 `bash scripts/test-roundtrip.sh` runs the whole thing on a throwaway stack and prints `ROUNDTRIP OK`. The scripts need only
 docker and bash (the test also curl and sha256sum).
 
-## Moving from Zipline v4.3.2
+## Moving from Zipline v4 (tested with 4.3.2 and 4.8.3)
 
 Zipline's data is only ever read. Links made with Zipline's URL shortener will not work in Vectr.
 
