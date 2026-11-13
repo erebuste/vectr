@@ -8,13 +8,12 @@ import (
 	"log"
 	"math"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strconv"
-	"strings"
 	"sync"
 	"time"
 
+	"github.com/tagged/vectr/internal/convert"
 	"github.com/tagged/vectr/internal/procutil"
 	"github.com/tagged/vectr/internal/storage"
 	"github.com/tagged/vectr/internal/store"
@@ -34,18 +33,20 @@ func Generate(ctx context.Context, kind, src, thumbDst, previewDst string) (*int
 	if err != nil {
 		return nil, err
 	}
+	// The size check the converter uses (pixel limit, coded sizes, fail closed) also gives the
+	// duration. Every command runs under procutil.MemLimit.
+	probeCtx, cancel := context.WithTimeout(ctx, 60*time.Second)
+	_, out, err := convert.Probe(probeCtx, src)
+	cancel()
+	if err != nil {
+		return nil, err
+	}
 	var duration *int
 	seek := "0"
 	if kind == "video" {
-		out, err := command(ctx, "ffprobe", "-hide_banner", "-loglevel", "error",
-			"-protocol_whitelist", "file", "-show_entries", "format=duration",
-			"-of", "default=noprint_wrappers=1:nokey=1", "-i", src)
-		if err != nil {
-			return nil, err
-		}
-		seconds, err := strconv.ParseFloat(strings.TrimSpace(out), 64)
+		seconds, err := strconv.ParseFloat(out, 64)
 		if err != nil || math.IsNaN(seconds) || math.IsInf(seconds, 0) || seconds <= 0 || seconds*1000 > math.MaxInt32 {
-			return nil, fmt.Errorf("ffprobe returned invalid duration %q", strings.TrimSpace(out))
+			return nil, fmt.Errorf("ffprobe returned invalid duration %q", out)
 		}
 		ms := int(math.Round(seconds * 1000))
 		duration = &ms
@@ -59,7 +60,7 @@ func Generate(ctx context.Context, kind, src, thumbDst, previewDst string) (*int
 	}
 	defer os.Remove(thumbTmp)
 	_, err = command(ctx, "ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error", "-y",
-		"-protocol_whitelist", "file", "-threads", "1", "-i", src, "-ss", seek,
+		"-protocol_whitelist", "file", "-threads", "1", "-max_pixels", convert.PixelLimit(), "-i", src, "-ss", seek,
 		"-map", "0:v:0", "-frames:v", "1", "-vf", "scale=320:-1", "-filter_threads", "1",
 		"-threads", "1", "-c:v", "mjpeg", "-f", "image2", thumbTmp)
 	if err != nil {
@@ -75,7 +76,8 @@ func Generate(ctx context.Context, kind, src, thumbDst, previewDst string) (*int
 		}
 		defer os.Remove(previewTmp)
 		_, err = command(ctx, "ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error", "-y",
-			"-protocol_whitelist", "file", "-threads", "1", "-i", src, "-t", "4", "-map", "0:v:0",
+			"-protocol_whitelist", "file", "-threads", "1", "-max_pixels", convert.PixelLimit(), "-i", src,
+			"-t", "4", "-map", "0:v:0",
 			"-vf", "scale=320:-2", "-filter_threads", "1", "-threads", "1", "-c:v", "libx264",
 			"-pix_fmt", "yuv420p", "-an", "-movflags", "+faststart", "-f", "mp4", previewTmp)
 		if err != nil {
@@ -120,17 +122,7 @@ func nonempty(path string) error {
 func command(ctx context.Context, name string, args ...string) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, 60*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, name, args...)
-	cmd.WaitDelay = time.Second
-	var out, stderr procutil.BoundedOutput
-	cmd.Stdout, cmd.Stderr = &out, &stderr
-	if err := cmd.Run(); err != nil {
-		if ctx.Err() != nil {
-			err = ctx.Err()
-		}
-		return "", fmt.Errorf("%s: %w: %s", name, err, strings.TrimSpace(string(stderr.Data)))
-	}
-	return string(out.Data), nil
+	return procutil.Run(ctx, name, args...)
 }
 
 // Queue is an in-process pool. Run once in a goroutine, and cancel its context to stop

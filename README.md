@@ -78,7 +78,7 @@ The first value that is set wins:
 
 The Upload page starts from the Manual defaults. Server default on Settings means "use step 4".
 
-HEIC and AVIF convert, including tiled ones such as most phone photos: the image decodes those whole with libheif (`heif-dec`) before converting, since ffmpeg alone sees only their first tile. A build without `heif-dec` stores tiled images as uploaded. At most two conversions run at once (each waits up to 60 seconds for a turn), and images over 100 megapixels are stored as uploaded, unconverted. Each converter process (ffprobe, ffmpeg, heif-dec) runs under a 2 GiB memory limit; one that needs more fails, and the upload is kept as uploaded.
+HEIC and AVIF convert, including tiled ones such as most phone photos: the image decodes those whole with libheif (`heif-dec`) before converting, since ffmpeg alone sees only their first tile. A build without `heif-dec` stores tiled images as uploaded. At most two conversions run at once (each waits up to 60 seconds for a turn), and images over 100 megapixels are stored as uploaded, unconverted. Each media process (ffprobe, ffmpeg, heif-dec, for conversion, thumbnails and video previews) runs under a 2 GiB memory limit, and images over 100 megapixels get no thumbnail; a process that needs more fails, and the upload is kept as uploaded (without a thumbnail).
 
 ## Files settings
 

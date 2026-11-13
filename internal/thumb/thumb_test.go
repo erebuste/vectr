@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/tagged/vectr/internal/procutil"
 	"github.com/tagged/vectr/internal/store"
 	"github.com/tagged/vectr/internal/testutil"
 	"github.com/tagged/vectr/internal/thumb"
@@ -156,7 +157,8 @@ func checkEmpty(t *testing.T, dir string) {
 func TestGenerateCorruptImage(t *testing.T) {
 	dst, preview := outputs(t)
 	_, err := thumb.Generate(context.Background(), "image", "testdata/broken.png", dst, preview)
-	if err == nil || !strings.Contains(err.Error(), "ffmpeg") {
+	if err == nil { // refused by the size probe (no readable size) before ffmpeg runs
+
 		t.Fatalf("error = %v", err)
 	}
 	checkEmpty(t, filepath.Dir(dst))
@@ -461,5 +463,43 @@ func TestQueueDoesNotPublishAfterOriginalRemoved(t *testing.T) {
 	}
 	if _, err := os.Stat(env.Storage.PreviewPath(name)); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("orphaned preview: %v", err)
+	}
+}
+
+// testdata/huge.png is a 20000×10000 RGBA16 header with one row of data (a 1.6 GB frame): the
+// size check refuses it before any decoder allocates the frame, so there is no thumbnail.
+func TestGenerateRefusesHugeImage(t *testing.T) {
+	dst, preview := outputs(t)
+	_, err := thumb.Generate(context.Background(), "image", "testdata/huge.png", dst, preview)
+	if err == nil || !strings.Contains(err.Error(), "size could not be read") {
+		t.Fatalf("error = %v, want the size check to refuse it", err)
+	}
+	checkEmpty(t, filepath.Dir(dst))
+}
+
+// Every thumbnail and preview command runs under procutil.MemLimit: with a limit too small
+// for ffmpeg/ffprobe to start, nothing is generated.
+func TestGenerateRunsUnderMemoryLimit(t *testing.T) {
+	old := procutil.MemLimit
+	procutil.MemLimit = 32 << 20
+	defer func() { procutil.MemLimit = old }()
+	for kind, src := range map[string]string{"image": "testdata/sample.png", "video": "testdata/sample.mp4"} {
+		dst, preview := outputs(t)
+		if _, err := thumb.Generate(context.Background(), kind, src, dst, preview); err == nil {
+			t.Fatalf("%s: generated under a 32 MiB limit", kind)
+		}
+		checkEmpty(t, filepath.Dir(dst))
+	}
+}
+
+// ffmpeg's CLI reads a grid of grids (113 megapixels) as one small tile, so its thumbnail stays
+// well inside a 512 MiB limit, where heif-dec could not decode the whole image.
+func TestGenerateNestedGridStaysSmall(t *testing.T) {
+	old := procutil.MemLimit
+	procutil.MemLimit = 512 << 20
+	defer func() { procutil.MemLimit = old }()
+	dst, preview := outputs(t)
+	if _, err := thumb.Generate(context.Background(), "image", "../convert/testdata/nested-grid.avif", dst, preview); err != nil {
+		t.Fatalf("nested grid under 512 MiB: %v", err)
 	}
 }

@@ -9,18 +9,15 @@ import (
 	"fmt"
 	"image/png"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strconv"
-	"strings"
 	"time"
 
 	"github.com/tagged/vectr/internal/procutil"
 )
 
 var (
-	maxPixels int64 = 100_000_000 // larger images are stored unconverted (a var for tests)
-	memLimit  int64 = 2 << 30
+	maxPixels int64 = 100_000_000            // larger images are stored unconverted (a var for tests)
 	slots           = make(chan struct{}, 2) // conversions running at once
 )
 
@@ -33,11 +30,15 @@ type dims struct {
 
 // checkProbe reads ffprobe's JSON and refuses an image over maxPixels, counting a tile grid's
 // whole size (its stream group component), not just its tiles. It fails closed: every stream
-// must report a size, and ffprobe reports 0×0 when -max_pixels stopped its decoder.
+// must report a size (audio, subtitle and data streams aside), and ffprobe reports 0×0 when
+// -max_pixels stopped its decoder.
 // grid reports a tiled HEIF/AVIF.
 func checkProbe(out []byte) (grid bool, err error) {
 	var p struct {
-		Streams      []dims `json:"streams"`
+		Streams []struct {
+			dims
+			CodecType string `json:"codec_type"`
+		} `json:"streams"`
 		StreamGroups []struct {
 			Type       string `json:"type"`
 			Components []dims `json:"components"`
@@ -47,14 +48,18 @@ func checkProbe(out []byte) (grid bool, err error) {
 		return false, fmt.Errorf("ffprobe output: %w", err)
 	}
 	unread := fmt.Errorf("image size could not be read (over the %d megapixels conversion limit, or damaged)", maxPixels/1_000_000)
-	if len(p.Streams) == 0 {
-		return false, unread
-	}
-	all := p.Streams
+	var all []dims
 	for _, s := range p.Streams {
+		if s.CodecType != "" && s.CodecType != "video" { // audio, subtitles and data have no picture
+			continue
+		}
 		if s.Width <= 0 || s.Height <= 0 {
 			return false, unread
 		}
+		all = append(all, s.dims)
+	}
+	if len(all) == 0 {
+		return false, unread
 	}
 	for _, g := range p.StreamGroups {
 		grid = grid || g.Type == "Tile Grid"
@@ -81,7 +86,7 @@ func Image(ctx context.Context, src, dstDir, target string) (string, error) {
 	case "jpg":
 		quality = []string{"-q:v", "2"}
 	case "webp":
-		quality = []string{"-c:v", "libwebp", "-quality", "90"} // the still encoder: libwebp_anim needs over 2 GiB (memLimit) near 100 MP
+		quality = []string{"-c:v", "libwebp", "-quality", "90"} // the still encoder: libwebp_anim needs over 2 GiB (procutil.MemLimit) near 100 MP
 	default:
 		return "", fmt.Errorf("unsupported conversion target %q", target)
 	}
@@ -98,15 +103,7 @@ func Image(ctx context.Context, src, dstDir, target string) (string, error) {
 	case <-ctx.Done():
 		return "", fmt.Errorf("waiting for a conversion slot: %w", ctx.Err())
 	}
-	// ffprobe decodes a frame for some formats (PNG among them) to learn the size: -max_pixels
-	// makes its decoder refuse anything over the limit before allocating the frame.
-	probed, err := run(ctx, "ffprobe", "-hide_banner", "-loglevel", "error", "-protocol_whitelist", "file",
-		"-threads", "1", "-max_pixels", strconv.FormatInt(maxPixels, 10), "-show_entries",
-		"stream=width,height,coded_width,coded_height:stream_group=type:stream_group_components", "-of", "json", "-i", src)
-	if err != nil {
-		return "", err
-	}
-	grid, err := checkProbe([]byte(probed))
+	grid, _, err := Probe(ctx, src)
 	if err != nil {
 		return "", err
 	}
@@ -125,12 +122,12 @@ func Image(ctx context.Context, src, dstDir, target string) (string, error) {
 		}
 		defer os.RemoveAll(dir)
 		decoded := filepath.Join(dir, "decoded.png")
-		if _, err = run(ctx, "heif-dec", src, decoded); err == nil {
+		if _, err = procutil.Run(ctx, "heif-dec", src, decoded); err == nil {
 			if info, serr := os.Lstat(decoded); serr != nil || !info.Mode().IsRegular() {
 				err = errors.New("heif-dec wrote no single image: files with several images are not supported")
 			} else {
 				// ffprobe does not see every structure heif-dec decodes (a grid of grids shows only
-				// its inner grid), so the decoded size is checked too. memLimit bounded the decode.
+				// its inner grid), so the decoded size is checked too. procutil.MemLimit bounded the decode.
 				err = checkPNGSize(decoded)
 			}
 		}
@@ -142,8 +139,8 @@ func Image(ctx context.Context, src, dstDir, target string) (string, error) {
 	}
 	if err == nil && src != out {
 		args := append([]string{"-nostdin", "-hide_banner", "-loglevel", "error", "-y", "-protocol_whitelist", "file",
-			"-threads", "1", "-max_pixels", strconv.FormatInt(maxPixels, 10), "-i", src, "-frames:v", "1", "-update", "1", "-threads", "1"}, quality...)
-		_, err = run(ctx, "ffmpeg", append(args, out)...)
+			"-threads", "1", "-max_pixels", PixelLimit(), "-i", src, "-frames:v", "1", "-update", "1", "-threads", "1"}, quality...)
+		_, err = procutil.Run(ctx, "ffmpeg", append(args, out)...)
 	}
 	if err == nil {
 		if info, serr := os.Stat(out); serr != nil || info.Size() == 0 {
@@ -156,6 +153,34 @@ func Image(ctx context.Context, src, dstDir, target string) (string, error) {
 	}
 	return out, nil
 }
+
+// Probe runs ffprobe on src (an absolute path) and refuses media over the pixel limit, failing
+// closed as checkProbe does. It also returns the container's duration ("" when it has none);
+// grid reports a tiled HEIF/AVIF. ffprobe decodes a frame for some formats (PNG among them) to
+// learn the size: -max_pixels makes its decoder refuse anything over the limit before
+// allocating the frame, and procutil.Run caps its memory.
+func Probe(ctx context.Context, src string) (grid bool, duration string, err error) {
+	out, err := procutil.Run(ctx, "ffprobe", "-hide_banner", "-loglevel", "error", "-protocol_whitelist", "file",
+		"-threads", "1", "-max_pixels", PixelLimit(), "-show_entries",
+		"stream=codec_type,width,height,coded_width,coded_height:stream_group=type:stream_group_components:format=duration",
+		"-of", "json", "-i", src)
+	if err != nil {
+		return false, "", err
+	}
+	if grid, err = checkProbe([]byte(out)); err != nil {
+		return grid, "", err
+	}
+	var p struct {
+		Format struct {
+			Duration string `json:"duration"`
+		} `json:"format"`
+	}
+	json.Unmarshal([]byte(out), &p) // checkProbe already parsed it
+	return grid, p.Format.Duration, nil
+}
+
+// PixelLimit is the -max_pixels value for ffmpeg and ffprobe decoders.
+func PixelLimit() string { return strconv.FormatInt(maxPixels, 10) }
 
 // checkPNGSize refuses a PNG over maxPixels, reading only its header.
 func checkPNGSize(path string) error {
@@ -185,29 +210,4 @@ func tempFile(dir, ext string) (string, error) {
 		return "", err
 	}
 	return f.Name(), nil
-}
-
-// run starts name under an address-space limit of memLimit (sh's ulimit -v, then exec, so the
-// limited process is the one CommandContext kills). Probing and decoding untrusted images can
-// allocate before any size check sees them; past the limit they fail instead, and the upload
-// is stored unconverted.
-// ponytail: one fixed 2 GiB cap per process (two slots: 4 GiB worst case); make it configurable
-// if a host needs larger or smaller.
-func run(ctx context.Context, name string, args ...string) (string, error) {
-	path, err := exec.LookPath(name)
-	if err != nil {
-		return "", fmt.Errorf("%s: %w", name, err)
-	}
-	cmd := exec.CommandContext(ctx, "/bin/sh", append([]string{"-c", `ulimit -v "$0" && exec "$@"`,
-		strconv.FormatInt(memLimit/1024, 10), path}, args...)...)
-	cmd.WaitDelay = time.Second
-	var stdout, stderr procutil.BoundedOutput
-	cmd.Stdout, cmd.Stderr = &stdout, &stderr
-	if err := cmd.Run(); err != nil {
-		if ctx.Err() != nil {
-			err = ctx.Err()
-		}
-		return "", fmt.Errorf("%s: %w: %s", name, err, strings.TrimSpace(string(stderr.Data)))
-	}
-	return string(stdout.Data), nil
 }
