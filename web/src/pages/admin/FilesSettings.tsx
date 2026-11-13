@@ -10,12 +10,13 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog"
-import { Button } from "@/components/ui/button"
-import { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle } from "@/components/ui/card"
-import { Field, FieldDescription, FieldError, FieldGroup, FieldLabel } from "@/components/ui/field"
 import { Input } from "@/components/ui/input"
 import { Skeleton } from "@/components/ui/skeleton"
+import { Switch } from "@/components/ui/switch"
 import { ChoiceSelect } from "@/components/ChoiceSelect"
+import { SaveBar, useLeaveGuard } from "@/components/SaveBar"
+import { SettingGroup, SettingRow } from "@/components/SettingRows"
+import { sameValues } from "@/lib/dirty"
 import { api } from "@/lib/api"
 import { errorText, formatExtList, parseExtList, type ServerSettings } from "@/lib/settings"
 
@@ -123,6 +124,21 @@ function fieldFor(message: string): FieldKey {
   return "form"
 }
 
+type Snapshot = {
+  route: string
+  randomLength: string
+  assumeMime: boolean
+  stripGps: boolean
+  extensions: string
+  maxGb: string
+  defaultExpiration: string
+  nameFormat: string
+  datePattern: string
+  wordCount: string
+  wordSeparator: string
+  convert: string
+}
+
 export function FilesSettings() {
   const [route, setRoute] = useState("")
   const [savedRoute, setSavedRoute] = useState("")
@@ -146,6 +162,24 @@ export function FilesSettings() {
   const [pending, setPending] = useState(false)
   const [confirmOpen, setConfirmOpen] = useState(false)
   const [pendingBody, setPendingBody] = useState<SettingsBody | null>(null)
+  const [loaded, setLoaded] = useState<Snapshot | null>(null)
+
+  const current: Snapshot = {
+    route,
+    randomLength,
+    assumeMime,
+    stripGps,
+    extensions,
+    maxGb,
+    defaultExpiration,
+    nameFormat,
+    datePattern,
+    wordCount,
+    wordSeparator,
+    convert,
+  }
+  const dirty = !sameValues(loaded, current)
+  const leaveGuard = useLeaveGuard(dirty)
 
   useEffect(() => {
     let gone = false
@@ -168,6 +202,20 @@ export function FilesSettings() {
         setWordCount(String(settings.wordCount))
         setWordSeparator(settings.wordSeparator)
         setConvert(settings.convert)
+        setLoaded({
+          route: settings.route,
+          randomLength: String(settings.randomLength),
+          assumeMime: settings.assumeMime,
+          stripGps: settings.stripGps,
+          extensions: formatExtList(settings.disabledExt ?? []),
+          maxGb: gb,
+          defaultExpiration: settings.defaultExpiration,
+          nameFormat: settings.nameFormat,
+          datePattern: settings.datePattern,
+          wordCount: String(settings.wordCount),
+          wordSeparator: settings.wordSeparator,
+          convert: settings.convert,
+        })
       })
       .catch((err) => {
         if (!gone) setLoadError(errorText(err))
@@ -238,6 +286,7 @@ export function FilesSettings() {
       const gb = bytesToGb(body.maxUploadBytes)
       setLoadedGb(gb)
       setMaxGb(gb)
+      setLoaded({ ...current, route: body.route, extensions: formatExtList(body.disabledExt), maxGb: gb })
       setNote("Saved.")
     } catch (err) {
       const message = errorText(err)
@@ -245,6 +294,24 @@ export function FilesSettings() {
     } finally {
       setPending(false)
     }
+  }
+
+  function reset() {
+    if (loaded === null) return
+    setRoute(loaded.route)
+    setRandomLength(loaded.randomLength)
+    setAssumeMime(loaded.assumeMime)
+    setStripGps(loaded.stripGps)
+    setExtensions(loaded.extensions)
+    setMaxGb(loaded.maxGb)
+    setDefaultExpiration(loaded.defaultExpiration)
+    setNameFormat(loaded.nameFormat)
+    setDatePattern(loaded.datePattern)
+    setWordCount(loaded.wordCount)
+    setWordSeparator(loaded.wordSeparator)
+    setConvert(loaded.convert)
+    setErrors(emptyErrors())
+    setNote("")
   }
 
   if (!ready) return <Skeleton className="h-80 w-full" />
@@ -257,198 +324,143 @@ export function FilesSettings() {
   }
 
   return (
-    <Card>
-      <CardHeader>
-        <CardTitle>Files</CardTitle>
-        <CardDescription>These apply to the next upload. A failed conversion or GPS removal still stores the file.</CardDescription>
-      </CardHeader>
-      <form onSubmit={onSubmit} className="contents" autoComplete="off">
-        <CardContent>
-          <FieldGroup>
-            <Field data-invalid={errors.route !== "" || undefined}>
-              <FieldLabel htmlFor="file-route">File route</FieldLabel>
-              <Input
-                id="file-route"
-                value={route}
-                spellCheck={false}
-                aria-invalid={errors.route !== "" || undefined}
-                onChange={(event) => setRoute(event.target.value)}
-                required
-              />
-              <FieldDescription>Changing this breaks every existing link.</FieldDescription>
-              <FieldError>{errors.route}</FieldError>
-            </Field>
-            <Field data-invalid={errors.randomLength !== "" || undefined}>
-              <FieldLabel htmlFor="random-length">Random name length</FieldLabel>
-              <Input
-                id="random-length"
-                inputMode="numeric"
-                value={randomLength}
-                aria-invalid={errors.randomLength !== "" || undefined}
-                onChange={(event) => setRandomLength(event.target.value)}
-                required
-              />
-              <FieldDescription>From 4 to 32. The default is 8.</FieldDescription>
-              <FieldError>{errors.randomLength}</FieldError>
-            </Field>
-            <Field>
-              <FieldLabel htmlFor="assume-mime">
-                <input
-                  id="assume-mime"
-                  type="checkbox"
-                  className="size-4 accent-foreground"
-                  checked={assumeMime}
-                  onChange={(event) => setAssumeMime(event.target.checked)}
-                />
-                Assume MIME types
-              </FieldLabel>
-              <FieldDescription>On, the extension's type wins. Off, the file's content is checked first.</FieldDescription>
-            </Field>
-            <Field>
-              <FieldLabel htmlFor="strip-gps">
-                <input
-                  id="strip-gps"
-                  type="checkbox"
-                  className="size-4 accent-foreground"
-                  checked={stripGps}
-                  onChange={(event) => setStripGps(event.target.checked)}
-                />
-                Remove GPS metadata
-              </FieldLabel>
-              <FieldDescription>On, location data is removed from JPEG, PNG and WebP before they are stored.</FieldDescription>
-            </Field>
-            <Field data-invalid={errors.disabledExt !== "" || undefined}>
-              <FieldLabel htmlFor="disabled-ext">Disabled extensions</FieldLabel>
-              <Input
-                id="disabled-ext"
-                value={extensions}
-                spellCheck={false}
-                placeholder="exe, bat, sh"
-                aria-invalid={errors.disabledExt !== "" || undefined}
-                onChange={(event) => setExtensions(event.target.value)}
-              />
-              <FieldDescription>Comma-separated. Case and a leading dot are ignored.</FieldDescription>
-              <FieldError>{errors.disabledExt}</FieldError>
-            </Field>
-            <Field data-invalid={errors.maxUpload !== "" || undefined}>
-              <FieldLabel htmlFor="max-upload">Maximum upload size (GB)</FieldLabel>
-              <Input
-                id="max-upload"
-                inputMode="decimal"
-                value={maxGb}
-                aria-invalid={errors.maxUpload !== "" || undefined}
-                onChange={(event) => setMaxGb(event.target.value)}
-                required
-              />
-              <FieldError>{errors.maxUpload}</FieldError>
-            </Field>
-            <Field data-invalid={errors.defaultExpiration !== "" || undefined}>
-              <FieldLabel htmlFor="default-expiration">Default expiration</FieldLabel>
-              <Input
-                id="default-expiration"
-                value={defaultExpiration}
-                placeholder="30d"
-                aria-invalid={errors.defaultExpiration !== "" || undefined}
-                onChange={(event) => setDefaultExpiration(event.target.value)}
-              />
-              <FieldDescription>For example 30d or 12h. Leave empty for no default. An upload can send never.</FieldDescription>
-              <FieldError>{errors.defaultExpiration}</FieldError>
-            </Field>
-            <Field data-invalid={errors.nameFormat !== "" || undefined}>
-              <FieldLabel htmlFor="name-format">Default name format</FieldLabel>
-              <ChoiceSelect
-                id="name-format"
-                value={nameFormat}
-                onValueChange={setNameFormat}
-                choices={NAME_FORMAT_CHOICES}
-                aria-invalid={errors.nameFormat !== "" || undefined}
-              />
-              <FieldError>{errors.nameFormat}</FieldError>
-            </Field>
-            <Field data-invalid={errors.datePattern !== "" || undefined}>
-              <FieldLabel htmlFor="date-pattern">Date pattern</FieldLabel>
-              <Input
-                id="date-pattern"
-                value={datePattern}
-                spellCheck={false}
-                aria-invalid={errors.datePattern !== "" || undefined}
-                onChange={(event) => setDatePattern(event.target.value)}
-                required
-              />
-              <FieldDescription>Use YYYY, MM, DD, HH, mm and ss.</FieldDescription>
-              <FieldError>{errors.datePattern}</FieldError>
-            </Field>
-            <Field data-invalid={errors.wordCount !== "" || undefined}>
-              <FieldLabel htmlFor="word-count">Gfycat word count</FieldLabel>
-              <Input
-                id="word-count"
-                inputMode="numeric"
-                value={wordCount}
-                aria-invalid={errors.wordCount !== "" || undefined}
-                onChange={(event) => setWordCount(event.target.value)}
-                required
-              />
-              <FieldDescription>From 1 to 5.</FieldDescription>
-              <FieldError>{errors.wordCount}</FieldError>
-            </Field>
-            <Field data-invalid={errors.wordSeparator !== "" || undefined}>
-              <FieldLabel htmlFor="word-separator">Gfycat separator</FieldLabel>
-              <ChoiceSelect
-                id="word-separator"
-                value={wordSeparator}
-                onValueChange={setWordSeparator}
-                aria-invalid={errors.wordSeparator !== "" || undefined}
-                choices={SEPARATOR_CHOICES}
-              />
-              <FieldError>{errors.wordSeparator}</FieldError>
-            </Field>
-            <Field data-invalid={errors.convert !== "" || undefined}>
-              <FieldLabel htmlFor="convert-target">Default conversion</FieldLabel>
-              <ChoiceSelect
-                id="convert-target"
-                value={convert}
-                onValueChange={setConvert}
-                choices={CONVERT_CHOICES}
-                aria-invalid={errors.convert !== "" || undefined}
-              />
-              <FieldError>{errors.convert}</FieldError>
-            </Field>
-          </FieldGroup>
-        </CardContent>
-        <CardFooter className="flex flex-col items-start gap-3">
-          {errors.form !== "" ? (
-            <Alert variant="destructive">
-              <AlertDescription>{errors.form}</AlertDescription>
-            </Alert>
-          ) : null}
-          <Button type="submit" disabled={pending}>
-            Save settings
-          </Button>
-          {note !== "" ? <p role="status">{note}</p> : null}
-        </CardFooter>
+    <div className="flex flex-col gap-6">
+      <form id="admin-files" onSubmit={onSubmit} autoComplete="off" className="flex flex-col gap-6">
+        <SettingGroup title="Naming" description="How new files are named.">
+          <SettingRow label="Default name format" htmlFor="name-format" error={errors.nameFormat}>
+            <ChoiceSelect
+              id="name-format"
+              value={nameFormat}
+              onValueChange={setNameFormat}
+              choices={NAME_FORMAT_CHOICES}
+              aria-invalid={errors.nameFormat !== "" || undefined}
+            />
+          </SettingRow>
+          <SettingRow label="Random name length" description="From 4 to 32. The default is 8." htmlFor="random-length" error={errors.randomLength}>
+            <Input
+              id="random-length"
+              value={randomLength}
+              aria-invalid={errors.randomLength !== "" || undefined}
+              onChange={(event) => setRandomLength(event.target.value)}
+              inputMode="numeric"
+              required
+            />
+          </SettingRow>
+          <SettingRow label="Gfycat word count" description="From 1 to 5." htmlFor="word-count" error={errors.wordCount}>
+            <Input
+              id="word-count"
+              value={wordCount}
+              aria-invalid={errors.wordCount !== "" || undefined}
+              onChange={(event) => setWordCount(event.target.value)}
+              inputMode="numeric"
+              required
+            />
+          </SettingRow>
+          <SettingRow label="Gfycat separator" htmlFor="word-separator" error={errors.wordSeparator}>
+            <ChoiceSelect
+              id="word-separator"
+              value={wordSeparator}
+              onValueChange={setWordSeparator}
+              aria-invalid={errors.wordSeparator !== "" || undefined}
+              choices={SEPARATOR_CHOICES}
+            />
+          </SettingRow>
+          <SettingRow label="Date pattern" description="Use YYYY, MM, DD, HH, mm and ss." htmlFor="date-pattern" error={errors.datePattern}>
+            <Input
+              id="date-pattern"
+              value={datePattern}
+              aria-invalid={errors.datePattern !== "" || undefined}
+              onChange={(event) => setDatePattern(event.target.value)}
+              spellCheck={false}
+              required
+            />
+          </SettingRow>
+        </SettingGroup>
+        <SettingGroup title="Limits" description="What the server accepts.">
+          <SettingRow label="Maximum upload size (GB)" htmlFor="max-upload" error={errors.maxUpload}>
+            <Input
+              id="max-upload"
+              value={maxGb}
+              aria-invalid={errors.maxUpload !== "" || undefined}
+              onChange={(event) => setMaxGb(event.target.value)}
+              inputMode="decimal"
+              required
+            />
+          </SettingRow>
+          <SettingRow label="Disabled extensions" description="Comma-separated. Case and a leading dot are ignored." htmlFor="disabled-ext" error={errors.disabledExt}>
+            <Input
+              id="disabled-ext"
+              value={extensions}
+              aria-invalid={errors.disabledExt !== "" || undefined}
+              onChange={(event) => setExtensions(event.target.value)}
+              spellCheck={false}
+              placeholder="exe, bat, sh"
+            />
+          </SettingRow>
+          <SettingRow label="Assume MIME types" description="On, the extension's type wins. Off, the file's content is checked first." htmlFor="assume-mime">
+            <Switch id="assume-mime" checked={assumeMime} onCheckedChange={setAssumeMime} />
+          </SettingRow>
+        </SettingGroup>
+        <SettingGroup title="Images" description="Processing applied to uploaded images.">
+          <SettingRow label="Remove GPS metadata" description="On, location data is removed from JPEG, PNG and WebP before they are stored." htmlFor="strip-gps">
+            <Switch id="strip-gps" checked={stripGps} onCheckedChange={setStripGps} />
+          </SettingRow>
+          <SettingRow label="Default conversion" htmlFor="convert-target" error={errors.convert}>
+            <ChoiceSelect
+              id="convert-target"
+              value={convert}
+              onValueChange={setConvert}
+              choices={CONVERT_CHOICES}
+              aria-invalid={errors.convert !== "" || undefined}
+            />
+          </SettingRow>
+        </SettingGroup>
+        <SettingGroup title="Links" description="How file links work.">
+          <SettingRow label="File route" description="Changing this breaks every existing link." htmlFor="file-route" error={errors.route}>
+            <Input
+              id="file-route"
+              value={route}
+              aria-invalid={errors.route !== "" || undefined}
+              onChange={(event) => setRoute(event.target.value)}
+              spellCheck={false}
+              required
+            />
+          </SettingRow>
+          <SettingRow label="Default expiration" description="For example 30d or 12h. Leave empty for no default. An upload can send never." htmlFor="default-expiration" error={errors.defaultExpiration}>
+            <Input
+              id="default-expiration"
+              value={defaultExpiration}
+              aria-invalid={errors.defaultExpiration !== "" || undefined}
+              onChange={(event) => setDefaultExpiration(event.target.value)}
+              placeholder="30d"
+            />
+          </SettingRow>
+        </SettingGroup>
       </form>
-      <AlertDialog open={confirmOpen} onOpenChange={setConfirmOpen}>
-        <AlertDialogContent>
-          <AlertDialogHeader>
-            <AlertDialogTitle>Change the file route?</AlertDialogTitle>
-            <AlertDialogDescription>
-              Changing this breaks every existing link. The route will change from {savedRoute} to {pendingBody?.route}.
-            </AlertDialogDescription>
-          </AlertDialogHeader>
-          <AlertDialogFooter>
-            <AlertDialogCancel>Cancel</AlertDialogCancel>
-            <AlertDialogAction
-              type="button"
-              disabled={pending || pendingBody === null}
-              onClick={() => {
-                if (pendingBody !== null) void save(pendingBody)
-              }}
-            >
-              Change route
-            </AlertDialogAction>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
-    </Card>
+      <SaveBar dirty={dirty} pending={pending} error={errors.form} note={note} form="admin-files" onReset={reset} />
+    <AlertDialog open={confirmOpen} onOpenChange={setConfirmOpen}>
+      <AlertDialogContent>
+        <AlertDialogHeader>
+          <AlertDialogTitle>Change the file route?</AlertDialogTitle>
+          <AlertDialogDescription>
+            Changing this breaks every existing link. The route will change from {savedRoute} to {pendingBody?.route}.
+          </AlertDialogDescription>
+        </AlertDialogHeader>
+        <AlertDialogFooter>
+          <AlertDialogCancel>Cancel</AlertDialogCancel>
+          <AlertDialogAction
+            type="button"
+            disabled={pending || pendingBody === null}
+            onClick={() => {
+              if (pendingBody !== null) void save(pendingBody)
+            }}
+          >
+            Change route
+          </AlertDialogAction>
+        </AlertDialogFooter>
+      </AlertDialogContent>
+    </AlertDialog>
+      {leaveGuard}
+    </div>
   )
 }
