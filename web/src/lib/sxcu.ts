@@ -5,24 +5,26 @@ export function sxcuDisplayName(uploaderName: string): string {
 }
 
 // sxcuFilename is a safe download name built from the uploader name.
-export function sxcuFilename(uploaderName: string): string {
+export function sxcuFilename(uploaderName: string, ext = "sxcu"): string {
   const safe = uploaderName
     .trim()
     .toLowerCase()
     .replace(/[^a-z0-9]+/g, "-")
     .replace(/^-+|-+$/g, "")
-  return safe === "" ? "vectr.sxcu" : `vectr-${safe}.sxcu`
+  return safe === "" ? `vectr.${ext}` : `vectr-${safe}.${ext}`
 }
 
 // downloadSxcu saves a ShareX config for this browser's origin. The token is not stored.
 export function downloadSxcu(token: string, uploaderName = ""): void {
-  const blob = new Blob([buildSxcu(window.location.origin, token, sxcuDisplayName(uploaderName))], {
-    type: "application/json",
-  })
-  const url = URL.createObjectURL(blob)
+  saveJson(buildSxcu(window.location.origin, token, sxcuDisplayName(uploaderName)), sxcuFilename(uploaderName))
+}
+
+// saveJson has the browser download text as a JSON file called filename.
+export function saveJson(text: string, filename: string): void {
+  const url = URL.createObjectURL(new Blob([text], { type: "application/json" }))
   const link = document.createElement("a")
   link.href = url
-  link.download = sxcuFilename(uploaderName)
+  link.download = filename
   link.click()
   URL.revokeObjectURL(url)
 }

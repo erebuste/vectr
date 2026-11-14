@@ -47,7 +47,8 @@ instead of Vectr's own "File is larger than the limit" (413) message; the limit 
 ## ShareX
 
 Sign in, open **Uploaders**, create an uploader, and press **Download ShareX config**. Import the `.sxcu` file in ShareX
-(Destinations, Custom uploader settings). It posts `multipart/form-data` field `file` to `/api/upload` with that uploader's
+(Destinations, Custom uploader settings). For VectrCap, press **Download VectrCap config** instead and open the
+`.vectrcap` file (JSON: `format`, `version`, `name`, `origin`, `token`) in VectrCap. It posts `multipart/form-data` field `file` to `/api/upload` with that uploader's
 token in the `Authorization` header and reads the link from `url` in the JSON reply. You can keep several uploaders. Editing
 an uploader changes it immediately; no need to re-import into ShareX. Deleting an uploader stops its token.
 

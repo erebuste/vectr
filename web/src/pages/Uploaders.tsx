@@ -21,6 +21,7 @@ import { api, type Session } from "@/lib/api"
 import { convertChoices, keepNameChoices, nameFormatChoices, withDefault } from "@/lib/choices"
 import { errorText } from "@/lib/settings"
 import { downloadSxcu } from "@/lib/sxcu"
+import { downloadVectrcap } from "@/lib/vectrcap"
 import { Page } from "@/components/Page"
 
 const FORMAT_CHOICES = withDefault("Default", nameFormatChoices)
@@ -212,7 +213,7 @@ export function Uploaders() {
           <CardHeader>
             <CardTitle>Uploader token</CardTitle>
             <CardDescription>
-              This token for {tokenName} is shown once. Copy it or download the ShareX config now.
+              This token for {tokenName} is shown once. Copy it or download the ShareX or VectrCap config now.
             </CardDescription>
           </CardHeader>
           <CardContent className="flex flex-col gap-3">
@@ -226,6 +227,9 @@ export function Uploaders() {
               </Button>
               <Button type="button" variant="outline" onClick={() => downloadSxcu(token, tokenName)}>
                 Download ShareX config
+              </Button>
+              <Button type="button" variant="outline" onClick={() => downloadVectrcap(token, tokenName)}>
+                Download VectrCap config
               </Button>
             </div>
             {copyError !== "" ? (
