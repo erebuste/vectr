@@ -150,6 +150,7 @@ func New(d Deps) http.Handler {
 	mux.HandleFunc("POST /api/me/uploaders", s.requireUser(s.createUploader))
 	mux.HandleFunc("PATCH /api/me/uploaders/{id}", s.requireUser(s.updateUploader))
 	mux.HandleFunc("DELETE /api/me/uploaders/{id}", s.requireUser(s.deleteUploader))
+	mux.HandleFunc("GET /api/uploader", s.requireUploader(s.getUploader))
 	mux.HandleFunc("POST /api/upload", s.requireUploader(s.upload))
 	mux.HandleFunc("POST /api/uploads", s.requireUploader(s.startUpload))
 	mux.HandleFunc("PUT /api/uploads/{id}/{index}", s.requireUploader(s.putPiece))

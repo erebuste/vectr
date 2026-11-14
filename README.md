@@ -51,6 +51,21 @@ Sign in, open **Uploaders**, create an uploader, and press **Download ShareX con
 token in the `Authorization` header and reads the link from `url` in the JSON reply. You can keep several uploaders. Editing
 an uploader changes it immediately; no need to re-import into ShareX. Deleting an uploader stops its token.
 
+### Checking a token: `GET /api/uploader`
+
+An uploader app can check its token with `GET /api/uploader`, sending the raw token in `Authorization` as the upload routes
+take it (no `Bearer`). Only a token works: no token, a wrong one, or a panel session gets 401
+`{"error":"Upload token is missing or wrong."}`. The reply is `Cache-Control: no-store` and changes nothing:
+
+```json
+{"name":"Phone","domains":["https://i.tagged.icu","https://share.tagged.icu"],"domain":"https://i.tagged.icu",
+ "settings":{"expires":"never","maxViews":null,"nameFormat":"random","convert":"off","keepName":false,"passwordProtected":false}}
+```
+
+`domains` are the allowed link domains, `domain` the one a link uses without `X-Vectr-Domain`, and `settings` what an upload
+with no `X-Vectr-*` headers gets (uploader, then App uploads defaults, then the server). `expires` is `never` or a saved
+duration such as `7d`; the password itself is never sent, only whether one is set.
+
 ## Upload options
 
 An upload can set its own name format, image conversion, whether a download keeps the original file name, and which domain

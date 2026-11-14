@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -295,4 +296,81 @@ func TestUploaderLastUsedBySplitUpload(t *testing.T) {
 			t.Fatalf("complete: %d %v", status, reply)
 		}
 	})
+}
+
+// getUploader calls GET /api/uploader, with auth set on the request by the caller.
+func getUploader(t *testing.T, e *testutil.Env, c *http.Client, auth func(*http.Request)) (*http.Response, string) {
+	t.Helper()
+	r, err := http.NewRequest("GET", e.URL+"/api/uploader", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	auth(r)
+	res, err := c.Do(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer res.Body.Close()
+	b, _ := io.ReadAll(res.Body)
+	return res, string(b)
+}
+
+func TestUploaderInfo(t *testing.T) {
+	e := testutil.New(t)
+	a := e.Login(t, "admin", "admin-password")
+	addDomain(t, e, a, "https://share.tagged.icu")
+	setDefaultExpiration(t, e, a, "30d")
+	setUploadDefaults(t, e, a, `{"app":{"nameFormat":"date","convert":"webp","keepName":true},"manual":{"nameFormat":"gfycat"}}`)
+	_, phone := createUploader(t, e, a, `{"name":"Phone","settings":{"nameFormat":"gfycat","domain":"https://share.tagged.icu",
+		"expires":"never","maxViews":3,"password":"hunter22"}}`)
+	token := func(tok string) func(*http.Request) {
+		return func(r *http.Request) { r.Header.Set("Authorization", tok) }
+	}
+	domains := `"domains":["https://i.tagged.icu","https://share.tagged.icu"]`
+	for _, c := range []struct{ token, want string }{
+		// Uploader settings first, then the App defaults, then the server.
+		{phone, `{"name":"Phone",` + domains + `,"domain":"https://share.tagged.icu","settings":{"expires":"never","maxViews":3,` +
+			`"nameFormat":"gfycat","convert":"webp","keepName":true,"passwordProtected":true}}`},
+		{e.AdminToken, `{"name":"Default",` + domains + `,"domain":"https://i.tagged.icu","settings":{"expires":"30d","maxViews":null,` +
+			`"nameFormat":"date","convert":"webp","keepName":true,"passwordProtected":false}}`},
+	} {
+		res, body := getUploader(t, e, e.Client, token(c.token))
+		if res.StatusCode != 200 || strings.TrimSpace(body) != c.want {
+			t.Fatalf("got %d %s\nwant %s", res.StatusCode, body, c.want)
+		}
+		if res.Header.Get("Cache-Control") != "no-store" {
+			t.Fatalf("Cache-Control %q", res.Header.Get("Cache-Control"))
+		}
+		if strings.Contains(body, "argon2") || strings.Contains(body, "asswordHash") {
+			t.Fatalf("password hash leaked: %s", body)
+		}
+	}
+	// No uploader layer and no App defaults: the server's values.
+	setUploadDefaults(t, e, a, `{"app":{},"manual":{}}`)
+	setDefaultExpiration(t, e, a, "")
+	_, body := getUploader(t, e, e.Client, token(e.AdminToken))
+	if !strings.Contains(body, `"settings":{"expires":"never","maxViews":null,"nameFormat":"random","convert":"png","keepName":false,"passwordProtected":false}`) {
+		t.Fatalf("server defaults: %s", body)
+	}
+}
+
+func TestUploaderInfoTokenOnly(t *testing.T) {
+	e := testutil.New(t)
+	a := e.Login(t, "admin", "admin-password")
+	for name, auth := range map[string]func(*http.Request){
+		"missing": func(*http.Request) {},
+		"bad":     func(r *http.Request) { r.Header.Set("Authorization", strings.Repeat("0", 64)) },
+		"empty":   func(r *http.Request) { r.Header.Set("Authorization", "") },
+		"bearer":  func(r *http.Request) { r.Header.Set("Authorization", "Bearer "+e.AdminToken) },
+	} {
+		res, body := getUploader(t, e, e.Client, auth)
+		if res.StatusCode != 401 || strings.TrimSpace(body) != `{"error":"Upload token is missing or wrong."}` {
+			t.Fatalf("%s: %d %s", name, res.StatusCode, body)
+		}
+	}
+	// A signed-in session without a token is not enough.
+	res, body := getUploader(t, e, a, func(*http.Request) {})
+	if res.StatusCode != 401 || strings.TrimSpace(body) != `{"error":"Upload token is missing or wrong."}` {
+		t.Fatalf("session: %d %s", res.StatusCode, body)
+	}
 }

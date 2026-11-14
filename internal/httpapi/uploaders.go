@@ -218,3 +218,57 @@ func (s *server) deleteUploader(w http.ResponseWriter, r *http.Request) {
 	}
 	w.WriteHeader(http.StatusNoContent)
 }
+
+// uploaderInfo is what GET /api/uploader tells the uploader app about its token: the values an
+// upload with no X-Vectr-* headers would get. Never UploaderSettings itself (PasswordHash).
+type uploaderInfo struct {
+	Name     string   `json:"name"`
+	Domains  []string `json:"domains"`
+	Domain   string   `json:"domain"`
+	Settings struct {
+		Expires           string `json:"expires"`
+		MaxViews          *int   `json:"maxViews"`
+		NameFormat        string `json:"nameFormat"`
+		Convert           string `json:"convert"`
+		KeepName          bool   `json:"keepName"`
+		PasswordProtected bool   `json:"passwordProtected"`
+	} `json:"settings"`
+}
+
+// getUploader serves GET /api/uploader; token only, so a session (no uploader) is refused.
+func (s *server) getUploader(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	up, ok := uploaderFrom(r)
+	if !ok {
+		writeError(w, http.StatusUnauthorized, "Upload token is missing or wrong.")
+		return
+	}
+	st := s.settings(r.Context())
+	if st.MaxUploadBytes < 1 { // settings read failed
+		writeError(w, http.StatusInternalServerError, "Something went wrong.")
+		return
+	}
+	bare := r.Clone(r.Context())
+	bare.Header = http.Header{}
+	o, _, err := s.resolveOptions(bare, st)
+	var domains []store.Domain
+	if err == nil {
+		domains, err = s.Store.Domains(r.Context())
+	}
+	if err != nil {
+		s.Logger.Printf("uploader info: %v", err)
+		writeError(w, http.StatusInternalServerError, "Something went wrong.")
+		return
+	}
+	out := uploaderInfo{Name: up.Name, Domains: []string{}, Domain: o.Domain}
+	for _, d := range domains {
+		out.Domains = append(out.Domains, d.Origin)
+	}
+	out.Settings.Expires = "never"
+	if o.Expires != nil {
+		out.Settings.Expires = first(up.Settings.Expires, st.DefaultExpiration) // the form it was saved in
+	}
+	out.Settings.MaxViews, out.Settings.NameFormat, out.Settings.Convert = o.MaxViews, o.NameFormat, o.Convert
+	out.Settings.KeepName, out.Settings.PasswordProtected = o.KeepName, o.PasswordHash != ""
+	writeJSON(w, http.StatusOK, out)
+}
