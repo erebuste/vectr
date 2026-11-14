@@ -345,6 +345,16 @@ func TestUploaderInfo(t *testing.T) {
 			t.Fatalf("password hash leaked: %s", body)
 		}
 	}
+	// X-Vectr-* headers, valid or not, never change the answer: it is what a header-free upload gets.
+	_, plain := getUploader(t, e, e.Client, token(phone))
+	for _, h := range [][2]string{{"X-Vectr-Expires", "1h"}, {"X-Vectr-Max-Views", "9"}, {"X-Vectr-Name-Format", "date"},
+		{"X-Vectr-Convert", "jpg"}, {"X-Vectr-Keep-Name", "off"}, {"X-Vectr-Domain", "https://i.tagged.icu"},
+		{"X-Vectr-Password", "other"}, {"X-Vectr-Expires", "bogus"}, {"X-Vectr-Domain", ""}} {
+		res, body := getUploader(t, e, e.Client, func(r *http.Request) { r.Header.Set("Authorization", phone); r.Header.Set(h[0], h[1]) })
+		if res.StatusCode != 200 || body != plain {
+			t.Fatalf("%s: %s: got %d %s, want %s", h[0], h[1], res.StatusCode, body, plain)
+		}
+	}
 	// No uploader layer and no App defaults: the server's values.
 	setUploadDefaults(t, e, a, `{"app":{},"manual":{}}`)
 	setDefaultExpiration(t, e, a, "")
