@@ -1,7 +1,7 @@
 # Vectr
 
 Vectr is a self-hosted file upload server for one person or a few: upload from ShareX or the web panel, get a short link.
-Links look like `https://i.tagged.icu/i/<name>.<ext>`; images, video and text open in the browser, everything else downloads.
+Links look like `https://i.example.com/i/<name>.<ext>`; images, video and text open in the browser, everything else downloads.
 It is a Go server with an embedded React panel and Postgres, run with one Docker Compose file (services `vectr` and `db`).
 
 ## First start
@@ -28,7 +28,7 @@ proxy is set up, tunnel: `ssh -L 8200:localhost:8200 <server>` and open `http://
 
 ## Nginx Proxy Manager
 
-One proxy host carries both names: `share.tagged.icu` (panel and uploads) and `i.tagged.icu` (links). Forward to
+One proxy host carries both names: `share.example.com` (panel and uploads) and `i.example.com` (links). Forward to
 `http://172.17.0.1:8200` (the Docker host as seen from NPM's container; use the server's LAN address if that does not
 answer), scheme `http`, with a Let's Encrypt certificate and Force SSL. In the host's **Advanced** box put:
 
@@ -59,7 +59,7 @@ take it (no `Bearer`). Only a token works: no token, a wrong one, or a panel ses
 `{"error":"Upload token is missing or wrong."}`. The reply is `Cache-Control: no-store` and changes nothing:
 
 ```json
-{"name":"Phone","domains":["https://i.tagged.icu","https://share.tagged.icu"],"domain":"https://i.tagged.icu",
+{"name":"Phone","domains":["https://i.example.com","https://share.example.com"],"domain":"https://i.example.com",
  "settings":{"expires":"never","maxViews":null,"nameFormat":"random","convert":"off","keepName":false,"passwordProtected":false}}
 ```
 
@@ -78,7 +78,7 @@ create request (`POST /api/uploads`). The complete request does not carry them.
 | `X-Vectr-Name-Format` | `random`, `date`, `filename`, or `gfycat` |
 | `X-Vectr-Convert` | `off`, `png`, `jpg`, or `webp` |
 | `X-Vectr-Keep-Name` | `on` or `off` |
-| `X-Vectr-Domain` | one of this server's domains, such as `https://i.tagged.icu` |
+| `X-Vectr-Domain` | one of this server's domains, such as `https://i.example.com` |
 | `X-Vectr-Expires` | a duration such as `7d` or `12h`, or `never` |
 | `X-Vectr-Max-Views` | a whole number of at least 1 (such links ignore `Range`: every GET sends the whole file and counts) |
 | `X-Vectr-Password` | the password a viewer must enter |
@@ -114,11 +114,11 @@ Each uploader has a name, a token, and its own settings: name format, convert, m
 
 ## Domains
 
-An admin keeps a list of domains (full origins such as `https://i.tagged.icu`) and marks one primary. A user can pick a default domain; otherwise links use the primary. An uploader and an Upload-page batch can pick one too. Files are served on every domain that reaches the server, so changing the domain of new uploads does not break old links. Removing a domain sends users and uploaders that chose it back to the primary for new uploads. The primary cannot be removed while it is primary.
+An admin keeps a list of domains (full origins such as `https://i.example.com`) and marks one primary. A user can pick a default domain; otherwise links use the primary. An uploader and an Upload-page batch can pick one too. Files are served on every domain that reaches the server, so changing the domain of new uploads does not break old links. Removing a domain sends users and uploaders that chose it back to the primary for new uploads. The primary cannot be removed while it is primary.
 
 ## File route
 
-The admin file route (the `/i` in `https://i.tagged.icu/i/<name>`) is the path of every link. Changing the file route makes every existing link on the old route stop working (404). New uploads use the new route. The Admin page asks you to confirm before it saves a new route.
+The admin file route (the `/i` in `https://i.example.com/i/<name>`) is the path of every link. Changing the file route makes every existing link on the old route stop working (404). New uploads use the new route. The Admin page asks you to confirm before it saves a new route.
 
 ## Rate limits
 
@@ -213,7 +213,7 @@ Zipline's data is only ever read. Links made with Zipline's URL shortener will n
 6. Check five old links against port 8201, for example `curl -I http://<server>:8201/i/<name>`.
 7. Stop uploading, then run the import once more to pick up anything new.
 8. In Nginx Proxy Manager change the forward port from 8200 to 8201.
-9. Check an old link on `https://i.tagged.icu`, and upload from ShareX with the new config.
+9. Check an old link on `https://i.example.com`, and upload from ShareX with the new config.
 10. To go back, change the port back to 8200.
 
 Leave Zipline's containers stopped but not removed, and its data untouched, until you are satisfied. The script dumps
