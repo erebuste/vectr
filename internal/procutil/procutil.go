@@ -4,6 +4,7 @@ package procutil
 import (
 	"context"
 	"fmt"
+	"os"
 	"os/exec"
 	"strconv"
 	"strings"
@@ -40,13 +41,18 @@ var MemLimit int64 = 2 << 30
 // Probing and decoding untrusted media can allocate before any size check sees it; past the
 // limit the tool fails instead. sh's ulimit -v then exec keeps the limited process the one
 // CommandContext kills; name is resolved here, so a missing tool is exec.ErrNotFound.
+// The limit counts reserved address space, so on glibc hosts (the test image) a fixed 8 MiB
+// thread stack and at most two malloc arenas keep it about memory, not the host's CPU count or
+// stack setting. The production image is musl, where neither applies.
 func Run(ctx context.Context, name string, args ...string) (string, error) {
 	path, err := exec.LookPath(name)
 	if err != nil {
 		return "", fmt.Errorf("%s: %w", name, err)
 	}
-	cmd := exec.CommandContext(ctx, "/bin/sh", append([]string{"-c", `ulimit -v "$0" && exec "$@"`,
+	cmd := exec.CommandContext(ctx, "/bin/sh", append([]string{"-c",
+		`ulimit -s 8192 2>/dev/null; ulimit -v "$0" && exec "$@"`,
 		strconv.FormatInt(MemLimit/1024, 10), path}, args...)...)
+	cmd.Env = append(os.Environ(), "MALLOC_ARENA_MAX=2")
 	cmd.WaitDelay = time.Second
 	stdout, stderr := BoundedOutput{Max: StdoutLimit}, BoundedOutput{}
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr

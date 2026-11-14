@@ -1,5 +1,6 @@
 # Tests every push to main, then builds the Vectr image and pushes it to ghcr.io/<owner>/vectr.
 # Tags: latest (main), sha-<short>, and 1.2.3 / 1.2 for git tags like v1.2.3.
+# A manual run (workflow_dispatch) on any other ref tests and builds but never publishes.
 name: image
 
 on:
@@ -12,11 +13,20 @@ concurrency:
   group: image-${{ github.ref }}
   cancel-in-progress: true
 
+permissions:
+  contents: read
+
 jobs:
   test:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Test environment
+        run: |
+          nproc; free -m
+          docker compose -f compose.dev.yml run --rm --no-deps test sh -c 'nproc; ulimit -a; ffmpeg -version | head -1'
       - name: Go tests (Postgres, ffmpeg and heif-dec in Docker)
         run: bash scripts/test.sh -count=1 ./...
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
@@ -34,10 +44,15 @@ jobs:
     permissions:
       contents: read
       packages: write
+    env:
+      PUBLISH: ${{ github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v') }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
-      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+      - if: env.PUBLISH == 'true'
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
@@ -56,7 +71,7 @@ jobs:
           context: .
           # ponytail: amd64 only; add linux/arm64 here if the server is ever ARM (slower build under QEMU).
           platforms: linux/amd64
-          push: true
+          push: ${{ env.PUBLISH == 'true' }}
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
           cache-from: type=gha
