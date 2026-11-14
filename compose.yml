@@ -16,8 +16,8 @@ services:
       retries: 20
 
   vectr:
-    image: ${VECTR_IMAGE:-vectr:local}
-    build: .
+    image: ${VECTR_IMAGE:-ghcr.io/erebuste/vectr:latest}
+    build: . # only with --build; set VECTR_IMAGE=vectr:local then, so the local build doesn't take the ghcr tag
     restart: unless-stopped
     depends_on:
       db:

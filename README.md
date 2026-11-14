@@ -8,7 +8,7 @@ It is a Go server with an embedded React panel and Postgres, run with one Docker
 
 ```bash
 cp .env.example .env      # then edit it: set POSTGRES_PASSWORD, VECTR_ADMIN_USER, VECTR_ADMIN_PASSWORD
-docker compose up -d --build
+docker compose up -d      # pulls ghcr.io/erebuste/vectr:latest
 ```
 
 Open `http://<server>:8200` over `https` (see below) and sign in as the admin from `.env`. The admin is created only while the
@@ -145,13 +145,13 @@ Run a dry run first, then the real import. Zipline's data is not modified. The s
 ## Updating
 
 Every push to `main` is tested on GitHub and, when the tests pass, published as `ghcr.io/erebuste/vectr:latest`
-(plus `sha-<commit>`; a git tag `v1.2.3` also publishes `1.2.3` and `1.2`). With `VECTR_IMAGE` set to that in `.env`:
+(plus `sha-<commit>`; a git tag `v1.2.3` also publishes `1.2.3` and `1.2`). `compose.yml` uses that image by default:
 
 ```bash
 docker compose pull && docker compose up -d   # or Dockge's Update button
 ```
 
-Building on the server instead (no `VECTR_IMAGE`): `git pull && docker compose up -d --build`. To pin a version, set
+Building on the server instead (`VECTR_IMAGE=vectr:local`): `git pull && docker compose up -d --build`. To pin a version, set
 `VECTR_IMAGE` to a `sha-…` or version tag; to roll back, set it to the previous one and run the same two commands.
 
 The image is public (the repo is not), so pulling needs no `docker login`. If the package is ever made private, sign in
@@ -171,8 +171,8 @@ bash scripts/export.sh vectr-backup.tar.gz
 The export briefly takes Vectr offline (the `vectr` service is stopped while the dump and archive are made, so no upload or
 delete can make them disagree, and started again afterwards even if the export fails; the database service stays up). The
 archive is private (mode 600), holds a `pg_dump` of the database plus `data/files`, `data/thumbs` and `data/previews`, and
-the script never overwrites an existing file. On the new host, `git clone` Vectr (or copy the whole checkout: the image is
-built from its `Dockerfile`; alternatively set `VECTR_IMAGE` in `.env` to an image you can pull), put your `.env` in it,
+the script never overwrites an existing file. On the new host, `git clone` Vectr (or copy the checkout; the image is
+pulled from ghcr.io, or built from the `Dockerfile` with `VECTR_IMAGE=vectr:local`), put your `.env` in it,
 copy the archive over, then:
 
 ```bash
@@ -190,7 +190,7 @@ docker and bash (the test also curl and sha256sum).
 Zipline's data is only ever read. Links made with Zipline's URL shortener will not work in Vectr.
 
 1. Leave Zipline running.
-2. Set `VECTR_PORT=8201` in `.env` and start Vectr (`docker compose up -d --build`).
+2. Set `VECTR_PORT=8201` in `.env` and start Vectr (`docker compose up -d`).
 3. Check that it is up: `curl http://<server>:8201/healthz` (do not sign in over plain `http`: the cookie is `Secure`; an SSH tunnel to `localhost:8201` works for signing in).
 4. `bash scripts/zipline-import.sh <zipline db container> <zipline uploads folder> <your username> --dry-run` and read the report.
 5. Run it again without `--dry-run`.

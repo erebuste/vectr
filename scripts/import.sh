@@ -23,12 +23,13 @@ db_sh() { docker compose exec -T db sh -c "$@"; }
 # The vectr image must exist (or be buildable here) before anything is restored.
 image="${VECTR_IMAGE:-}"
 if [ -z "$image" ] && [ -f .env ]; then image="$(sed -n 's/^VECTR_IMAGE=//p' .env | tail -n 1)"; fi
-image="${image:-vectr:local}"
+image="${image:-ghcr.io/erebuste/vectr:latest}"
 if ! docker image inspect -- "$image" >/dev/null 2>&1; then
-	if [ -f Dockerfile ]; then
+	if [ "$image" = vectr:local ]; then
+		[ -f Dockerfile ] || refuse "VECTR_IMAGE is vectr:local but there is no Dockerfile here; copy the whole checkout"
 		docker compose build vectr || refuse "the vectr image could not be built"
 	else
-		docker compose pull vectr || refuse "there is no vectr image ($image) and no Dockerfile here to build one; copy the whole checkout or set VECTR_IMAGE"
+		docker compose pull vectr || refuse "the vectr image ($image) could not be pulled"
 	fi
 fi
 
