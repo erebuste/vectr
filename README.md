@@ -154,8 +154,8 @@ docker compose pull && docker compose up -d   # or Dockge's Update button
 Building on the server instead (no `VECTR_IMAGE`): `git pull && docker compose up -d --build`. To pin a version, set
 `VECTR_IMAGE` to a `sha-…` or version tag; to roll back, set it to the previous one and run the same two commands.
 
-The repo is private, so the server signs in to the registry once with a classic personal access token that has only the
-`read:packages` scope: `echo <token> | docker login ghcr.io -u erebuste --password-stdin`.
+The image is public (the repo is not), so pulling needs no `docker login`. If the package is ever made private, sign in
+once with a classic token that has only `read:packages`; under Dockge, that login must reach Dockge's own container.
 
 Database changes apply by themselves at start, forward only, so a rollback across a database change needs the backup
 from before the update (`bash scripts/export.sh`). There are no other manual steps.

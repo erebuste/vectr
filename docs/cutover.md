@@ -38,12 +38,7 @@ sudo mkdir -p /opt/stacks/vectr && sudo chown "$USER": /opt/stacks/vectr
 git clone git@github-vectr:erebuste/vectr.git /opt/stacks/vectr
 ```
 
-Sign in to the image registry once. Create a classic personal access token with only `read:packages`
-(GitHub → Settings → Developer settings → Personal access tokens → Tokens (classic)):
-
-```bash
-echo <token> | docker login ghcr.io -u erebuste --password-stdin
-```
+The image is public, so pulling it needs no registry login.
 
 ## 2. Configure
 
