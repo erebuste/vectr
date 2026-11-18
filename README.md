@@ -1,8 +1,17 @@
+<img src="web/public/favicon.svg" width="72" alt="Vectr logo">
+
 # Vectr
 
-Vectr is a self-hosted file upload server for one person or a few: upload from ShareX or the web panel, get a short link.
+Vectr is a self-hosted file upload server for one person or a few: upload from VectrCap, ShareX or the web panel, get a short link.
 Links look like `https://i.example.com/i/<name>.<ext>`; images, video and text open in the browser, everything else downloads.
 It is a Go server with an embedded React panel and Postgres, run with one Docker Compose file (services `vectr` and `db`).
+
+## Best with VectrCap
+
+Vectr and [VectrCap](https://github.com/erebuste/VectrCap) are designed to work together and work best as a pair: VectrCap is
+the Windows tray app for capturing, annotating and recording, built to upload straight to Vectr. Create an uploader, press
+**Download VectrCap config** and open the file in VectrCap; it verifies the token with `GET /api/uploader` and picks up
+your link domains and upload settings. ShareX still works, but VectrCap is the client Vectr is built around.
 
 ## First start
 
