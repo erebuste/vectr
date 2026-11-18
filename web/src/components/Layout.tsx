@@ -118,9 +118,7 @@ export function Layout({ session }: { session: Session | null }) {
         <Sidebar collapsible="icon">
           <SidebarHeader>
             <div className="flex h-8 items-center gap-2 px-2">
-              <span className="flex size-6 shrink-0 items-center justify-center rounded-md bg-primary text-sm font-semibold text-primary-foreground">
-                V
-              </span>
+              <img src="/favicon.svg" alt="" className="size-6 shrink-0" />
               <span className="truncate font-semibold tracking-tight group-data-[collapsible=icon]:hidden">
                 Vectr
               </span>
