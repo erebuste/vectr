@@ -168,6 +168,27 @@ func TestHTMLAndSVGCannotRun(t *testing.T) {
 	}
 }
 
+// Opening a video link directly: the browser's player page fetches the file itself.
+// From a plain sandbox (null origin) that fetch fails CORS, so media keeps its origin.
+// Scripts stay blocked, and a script disguised as .mp4 is still served as video.
+func TestMediaKeepsOriginButCannotRun(t *testing.T) {
+	env := testutil.New(t)
+	evil := []byte(`<html><script>alert(1)</script></html>`)
+	for _, name := range []string{"clip.mp4", "sound.mp3", "evil.mp4"} {
+		res := env.Get(t, upload(t, env, name, evil, nil), nil)
+		readBody(t, res)
+		if v := res.Header.Get("Content-Security-Policy"); v != "sandbox allow-same-origin" {
+			t.Errorf("%s: Content-Security-Policy %q", name, v)
+		}
+		if v := res.Header.Get("X-Content-Type-Options"); v != "nosniff" {
+			t.Errorf("%s: X-Content-Type-Options %q", name, v)
+		}
+		if ct := res.Header.Get("Content-Type"); !strings.HasPrefix(ct, "video/") && !strings.HasPrefix(ct, "audio/") {
+			t.Errorf("%s: Content-Type %q", name, ct)
+		}
+	}
+}
+
 func TestViewCounting(t *testing.T) {
 	env := testutil.New(t)
 	path := upload(t, env, "data.bin", []byte("0123456789"), nil)

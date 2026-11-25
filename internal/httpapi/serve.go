@@ -97,6 +97,17 @@ func (s *server) openCounted(w http.ResponseWriter, r *http.Request, f store.Fil
 	return fh, true
 }
 
+// filePolicy is the CSP for an uploaded file: scripts never run. Video and audio also
+// keep their own origin, because the browser's built-in player page requests the file
+// itself, and from a sandboxed (null) origin that request fails CORS and nothing plays.
+// nosniff keeps such a file media-only, so allow-same-origin gives it nothing to run.
+func filePolicy(contentType string) string {
+	if strings.HasPrefix(contentType, "video/") || strings.HasPrefix(contentType, "audio/") {
+		return "sandbox allow-same-origin"
+	}
+	return "sandbox"
+}
+
 // serveBytes sends the file itself. Text is always text/plain. download adds Content-Disposition.
 func (s *server) serveBytes(w http.ResponseWriter, r *http.Request, f store.File, route string, download bool) {
 	fh, ok := s.openCounted(w, r, f, route)
@@ -114,7 +125,7 @@ func (s *server) serveBytes(w http.ResponseWriter, r *http.Request, f store.File
 		h.Set("Content-Type", f.Mime)
 	}
 	h.Set("X-Content-Type-Options", "nosniff")
-	h.Set("Content-Security-Policy", "sandbox")
+	h.Set("Content-Security-Policy", filePolicy(h.Get("Content-Type")))
 	setFileCache(h, f)
 	keep := f.KeepName && f.OriginalName != ""
 	name := f.Name

@@ -215,7 +215,7 @@ func (s *server) serveDerivative(w http.ResponseWriter, r *http.Request, what st
 		path, contentType = s.Storage.PreviewPath(f.Name), "video/mp4"
 	default:
 		path, contentType = s.Storage.FilePath(f.Name), f.Mime
-		w.Header().Set("Content-Security-Policy", "sandbox")
+		w.Header().Set("Content-Security-Policy", filePolicy(f.Mime))
 	}
 	fh, err := os.Open(path)
 	if err != nil {
